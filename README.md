@@ -51,11 +51,11 @@ flowchart TB
             mPvc["💾 PVC<br/>mysql-data"]
             nSvc --> nginx
             cfg -.-> nginx
-            nginx -- proxy_pass --> wSvc --> wp
+            nginx -->|"proxy_pass"| wSvc --> wp
             wp --> wPvc
             sec -.-> wp
-            wp -. "DNS lookup" .-> mSvc
-            wp -- "mysql-0.mysql-svc:3306&nbsp;&nbsp;" --> db
+            wp -.->|"DNS lookup"| mSvc
+            wp -->|"mysql-0.mysql-svc:3306&nbsp;&nbsp;"| db
             sec -.-> db
             db --> mPvc
         end
@@ -67,10 +67,10 @@ flowchart TB
         end
         hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog<br/>保存位置"]
     end
-    users -. "NodeIP:30080" .-> nSvc
-    nginx -- stdout --> ctrLog
-    ctrLog -- 讀取 --> fluentd
-    fluentd -- 寫入保存 --> hostLog
+    users -.->|"NodeIP:30080"| nSvc
+    nginx -->|"stdout"| ctrLog
+    ctrLog -->|"讀取"| fluentd
+    fluentd -->|"寫入保存"| hostLog
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
@@ -115,9 +115,9 @@ flowchart TB
             f2["📦 fluentd<br/>(DS)"]
             c2["📄 /var/log/containers"]
             log2["📁 hostPath<br/>/var/log/nginx-blog"]
-            n2 -- stdout --> c2
-            c2 -- 讀取 --> f2
-            f2 -- 寫入保存 --> log2
+            n2 -->|"stdout"| c2
+            c2 -->|"讀取"| f2
+            f2 -->|"寫入保存"| log2
         end
         subgraph w1["🖥️ worker-1"]
             wp1["📦 wordpress<br/>(Deploy)"]
@@ -127,32 +127,31 @@ flowchart TB
             log1["📁 hostPath<br/>/var/log/nginx-blog"]
             db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>nodeAffinity → worker-1"]
             pv1["💽 PV mysql-data<br/>本機目錄 (local-path)"]
-            n1 -- stdout --> c1
-            c1 -- 讀取 --> f1
-            f1 -- 寫入保存 --> log1
+            n1 -->|"stdout"| c1
+            c1 -->|"讀取"| f1
+            f1 -->|"寫入保存"| log1
             db --> pv1
         end
         csi["🔌 csi-driver-nfs<br/>StorageClass nfs-csi"]
     end
     nfs["💽 NFS server（叢集外）<br/>本機：nfs-kernel-server /srv/nfs/blog<br/>GKE：Filestore"]
-    api -. 排程 .-> w2
-    api -. 排程 .-> w1
-    wp2 -- "wp-content (RWX)" --> nfs
-    wp1 -- "wp-content (RWX)" --> nfs
-    csi -. 動態建立 PV .-> nfs
+    api -.->|"排程"| w2
+    api -.->|"排程"| w1
+    wp2 -->|"wp-content (RWX)"| nfs
+    wp1 -->|"wp-content (RWX)"| nfs
+    csi -.->|"動態建立 PV"| nfs
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
     classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
-    class api ctrl
+    class api,csi ctrl
     class n1,n2,wp1,wp2,db,f1,f2 eng
-    class csi ctrl
     class c1,c2,log1,log2,pv1,nfs tgt
 
-    style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
-    style cp fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
-    style w1 fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
-    style w2 fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
+    style cluster fill:#1E293B,stroke:#334155,color:#F1F5F9,fillStyle:solid
+    style cp fill:#000000,stroke:#94A3B8,color:#FFFFFF,fillStyle:solid
+    style w1 fill:#000000,stroke:#94A3B8,color:#FFFFFF,fillStyle:solid
+    style w2 fill:#000000,stroke:#94A3B8,color:#FFFFFF,fillStyle:solid
 ```
 
 > 此圖只呈現 Pod 擺放位置，Service 之間的流量請見上方「邏輯架構」圖。
