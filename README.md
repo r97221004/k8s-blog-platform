@@ -1,6 +1,6 @@
 # K8s Blog Platform
 
-> 目前狀態：**規劃階段，架構已定案**（尚未實作 manifests）
+> 目前狀態：**實作中（本機環境）**，架構已定案；進度見下方「[實作進度](#實作進度本機)」。
 >
 > 分兩階段進行：先在**本機 K8s**（kubeadm）實現，下一階段部署到 **GKE Autopilot**。做法參考 k8s-tutorial 的 gke-project（Kustomize `_base` + overlay）。
 
@@ -291,8 +291,21 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 
 - **`_base` 只放兩個環境都一樣的設定**：Service 一律 ClusterIP、PVC 不指定 StorageClass；入口類型與 StorageClass 等平台差異一律寫在 overlay 的 patch。
 - **保留沒有 patch 的 overlay**（如 `fluentd/local`）：每個元件都有 `local` / `gke`，結構一致，之後要加 patch 時位置已經在。
+- **Secret 名稱固定**：`shared-config` 設定 `disableNameSuffixHash: true`（同 k8s-tutorial），其他資料夾以固定名稱引用，因此各元件的 overlay 也能單獨 apply。代價是改密碼後不會自動重新部署 Pod，需手動 `kubectl rollout restart`；MySQL 的 root 密碼本來就只在首次初始化時使用，影響不大。
 - **帳密不進 git**：`.env.*` 由 `.gitignore` 排除，只 commit 對應的 `.example` 範本；clone 後複製 `.example` 並填入密碼。
 - **GKE 入口**：Ingress 直接指向 ClusterIP 的 nginx-svc（Autopilot 為 VPC-native，預設以 NEG 連到 Pod），不需要 NodePort。
+
+## 實作進度（本機）
+
+每完成一步即以 `kubectl apply -k` 驗證並勾選。
+
+- [x] namespaces：`blog`、`logging`
+- [ ] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
+- [ ] mysql：StatefulSet + headless Service
+- [ ] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
+- [ ] nginx：Deployment + Service + nginx.conf
+- [ ] fluentd：DaemonSet + fluent.conf
+- [ ] envs/local：整合，一次套用整個環境
 
 ## 預計部署方式（本機）
 
@@ -313,7 +326,7 @@ kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisione
 for f in manifests/shared-config/local/.env.*.example; do cp "$f" "${f%.example}"; done
 ```
 
-部署與確認：
+部署與確認（一次套用整個環境）：
 
 ```bash
 kubectl apply -k manifests/envs/local
@@ -323,6 +336,8 @@ kubectl get pods -n logging
 ```
 
 瀏覽器開啟 `http://<NodeIP>:30080` 即可進入 WordPress 安裝頁面。
+
+> 開發時也可以只套用單一元件（例如 `kubectl apply -k manifests/mysql/local`），前提是 `namespaces` 與 `shared-config/local` 已先套用。
 
 ```bash
 # 清除
