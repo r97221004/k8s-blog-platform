@@ -13,20 +13,71 @@
 
 ## 架構
 
-```
-外部使用者
-    │
-    ▼
-[Service: NodePort / LoadBalancer]
-    │
-    ▼
-  Nginx ──(access log)──► hostPath ◄── Fluentd (DaemonSet)
-    │
-    ▼
-WordPress
-    │
-    ▼
-  MySQL ──► PersistentVolume
+```mermaid
+---
+config:
+  look: handDrawn
+  theme: default
+  themeVariables:
+    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", cursive'
+    lineColor: '#94A3B8'
+    edgeLabelBackground: '#475569'
+  themeCSS: |
+    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart LR
+    users["👥 Users"]
+    subgraph cluster["K8s 叢集"]
+        subgraph cp["🧠 control-plane"]
+            api["⚙️ kube-apiserver / etcd<br/>scheduler / controller-manager"]
+        end
+        nSvc["🔀 nginx Service<br/>NodePort"]
+        wSvc["🔀 wordpress Service<br/>ClusterIP"]
+        mSvc["🔀 mysql Service<br/>headless"]
+        cfg["📝 ConfigMaps<br/>🔐 Secrets"]
+        subgraph w1["🖥️ worker-1"]
+            n1["📦 nginx"]
+            wp1["📦 wordpress"]
+            db["🗂️ mysql-0<br/>StatefulSet"]
+            f1["📦 fluentd"]
+            log1["📁 hostPath<br/>/var/log/nginx-blog"]
+            mPvc["💾 PVC mysql-data<br/>local-path"]
+        end
+        subgraph w2["🖥️ worker-2"]
+            n2["📦 nginx"]
+            wp2["📦 wordpress"]
+            f2["📦 fluentd"]
+            log2["📁 hostPath<br/>/var/log/nginx-blog"]
+        end
+        shared["💽 PVC wp-content<br/>共享儲存 RWX"]
+    end
+    users -.-> nSvc
+    api -. 排程 .-> w1
+    api -. 排程 .-> w2
+    nSvc --> n1 & n2
+    n1 & n2 --> wSvc
+    wSvc --> wp1 & wp2
+    wp1 & wp2 --> mSvc --> db
+    db --> mPvc
+    wp1 & wp2 --> shared
+    n1 -- access log --> log1
+    f1 -- 讀取 --> log1
+    n2 -- access log --> log2
+    f2 -- 讀取 --> log2
+
+    classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
+    classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
+    classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
+    class users,api,nSvc,wSvc,mSvc ctrl
+    class n1,n2,wp1,wp2,db,f1,f2 eng
+    class cfg,mPvc,shared,log1,log2 tgt
+
+    style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
+    style cp fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
+    style w1 fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
+    style w2 fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
 ```
 
 ## 系統需求與對應實作
