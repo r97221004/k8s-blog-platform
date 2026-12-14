@@ -1,0 +1,125 @@
+# K8s Blog Platform
+
+> 目前狀態：**規劃階段**（僅完成設計文件，尚未實作 manifests）
+
+使用 Kubernetes 部署一套部落格服務，由以下四種容器組成：
+
+| 容器 | 角色 |
+|------|------|
+| **Nginx** | 反向代理，對外提供 HTTP 入口並轉發請求至 WordPress |
+| **WordPress** | 部落格應用程式 |
+| **MySQL** | WordPress 的資料庫 |
+| **Fluentd** | 收集 Nginx access log 並保存於節點上 |
+
+## 架構
+
+```
+外部使用者
+    │
+    ▼
+[Service: NodePort / LoadBalancer]
+    │
+    ▼
+  Nginx ──(access log)──► hostPath ◄── Fluentd (DaemonSet)
+    │
+    ▼
+WordPress
+    │
+    ▼
+  MySQL ──► PersistentVolume
+```
+
+## 系統需求與對應實作
+
+| 需求 | 實作方式 |
+|------|----------|
+| 能獨立管理帳密 | 使用 **Secret** 存放 MySQL root / WordPress DB 帳號密碼，與部署設定分離 |
+| 能偵測服務異常 | 為 Nginx、WordPress、MySQL 設定 **livenessProbe** 與 **readinessProbe** |
+| 重啟時資料庫資料仍會保留 | MySQL 使用 **PersistentVolumeClaim** 掛載資料目錄 `/var/lib/mysql` |
+| 外部使用者可以存取部落格服務 | Nginx 透過 **Service (NodePort / LoadBalancer)** 或 **Ingress** 對外開放 |
+| 避免三種服務超量使用硬體資源 | 為 Nginx、WordPress、MySQL 設定 **resources.requests / limits**（亦可搭配 LimitRange / ResourceQuota） |
+| Nginx access log 以 node-level 方式保存 | Nginx 將 log 寫入 **hostPath** volume，Fluentd 以 **DaemonSet** 部署於每個節點收集並保存 |
+
+## 容器擺放位置
+
+### Pod 拆分
+
+四種容器**各自獨立成不同的 Pod**，不放在同一個 Pod 內：
+
+| 元件 | 工作負載類型 | 理由 |
+|------|-------------|------|
+| Nginx | Deployment | 無狀態，可獨立擴展與更新 |
+| WordPress | Deployment | 與 Nginx 生命週期、擴展需求不同，分開較好管理 |
+| MySQL | StatefulSet | 有狀態服務，需要穩定的網路識別與持久儲存 |
+| Fluentd | DaemonSet | 每個節點一份，負責收集該節點上的 log |
+
+> 不採用 Nginx + Fluentd sidecar 的原因：需求是 **node-level** 保存 log，DaemonSet 每節點只跑一個 Fluentd，比每個 Nginx Pod 各帶一個 sidecar 更省資源。
+
+### 節點排程
+
+- **Fluentd**：DaemonSet 確保每個節點都有一個，Nginx 不論被排到哪個節點，log 都能被收集。
+- **Nginx / WordPress**：多副本時使用 **podAntiAffinity**，盡量分散到不同節點，避免單一節點故障導致服務中斷。
+- **MySQL**：若使用 local / hostPath 類型的 PV，需以 **nodeAffinity** 固定在存放資料的節點；若使用網路儲存（NFS、雲端磁碟）則不受此限。
+- **WordPress 與 MySQL**：可視情況使用 podAffinity 讓兩者靠近以降低延遲（非必要）。
+
+### Log 存放路徑
+
+- Nginx 將 access log 寫到節點上的固定路徑，例如 `/var/log/nginx-blog/`。
+- 同一節點可能有多個 Nginx Pod，log 檔名需包含 Pod 名稱（或由 Fluentd 加上 Pod 資訊）避免互相覆寫。
+- 需規劃節點上 log 的輪替（logrotate 或 Fluentd 輸出設定），避免撐爆節點磁碟。
+
+## 維護性
+
+- **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
+- **固定映像版本**：使用明確的 tag（如 `wordpress:6.x-apache`、`mysql:8.0`），不使用 `latest`，確保部署可重現。
+- **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並使用一致的 labels（`app`、`component`、`tier`）方便查詢與篩選。
+- **依元件拆分 manifests**：每個元件一個檔案，修改單一元件不影響其他元件；未來可導入 **Kustomize** 或 **Helm** 管理不同環境（dev / prod）。
+- **滾動更新**：Deployment 使用 RollingUpdate 策略，搭配 readinessProbe 達到不中斷更新，出問題時可 `kubectl rollout undo` 回滾。
+- **資料備份**：規劃 MySQL 定期備份（例如 CronJob 執行 `mysqldump`），PVC 不等於備份。
+
+## 可擴展性
+
+| 元件 | 擴展方式 | 注意事項 |
+|------|---------|---------|
+| Nginx | 水平擴展（增加 replicas），可搭配 **HPA** | 無狀態，最容易擴展 |
+| WordPress | 水平擴展，可搭配 **HPA** | `wp-content`（上傳檔案、外掛）需放在 **ReadWriteMany** 儲存（如 NFS），否則多副本間資料不一致 |
+| MySQL | 初期單一副本，先垂直擴展（調高 resources） | 需要時再考慮主從複製（讀寫分離）或改用外部託管資料庫 |
+| Fluentd | 隨節點數自動擴展（DaemonSet） | 節點增加時自動部署，不需手動調整 |
+
+- HPA 依賴 `resources.requests` 計算使用率，因此資源設定同時也是擴展的前提。
+- 需安裝 **metrics-server** 才能使用 HPA。
+- 未來 log 量變大時，Fluentd 可改為轉送至集中式儲存（如 Elasticsearch），節點上的 log 作為暫存。
+
+## 目錄結構（規劃）
+
+```
+.
+├── README.md
+└── manifests/
+    ├── namespace.yaml     # 專屬 namespace
+    ├── secret.yaml        # 帳號密碼
+    ├── mysql.yaml         # MySQL StatefulSet + PVC + Service
+    ├── wordpress.yaml     # WordPress Deployment + PVC + Service
+    ├── nginx.yaml         # Nginx ConfigMap + Deployment + 對外 Service
+    └── fluentd.yaml       # Fluentd DaemonSet + ConfigMap
+```
+
+## 預計部署方式
+
+```bash
+# 部署所有資源
+kubectl apply -f manifests/
+
+# 確認狀態
+kubectl get pods,svc,pvc -n blog
+
+# 取得對外存取位址（以 NodePort 為例）
+kubectl get svc nginx -n blog
+```
+
+瀏覽器開啟 `http://<NodeIP>:<NodePort>` 即可進入 WordPress 安裝頁面。
+
+```bash
+# 清除
+kubectl delete -f manifests/
+```
