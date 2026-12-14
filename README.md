@@ -23,16 +23,12 @@ config:
   look: handDrawn
   theme: default
   themeVariables:
-    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif'
+    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", cursive'
     lineColor: '#94A3B8'
     edgeLabelBackground: '#475569'
   themeCSS: |
     .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
-    .edgeLabel text, .edgeLabel tspan { fill: #FFFFFF !important; }
-    .cluster-label text, .cluster-label tspan { fill: #F1F5F9 !important; }
-  htmlLabels: false
   flowchart:
-    htmlLabels: false
     wrappingWidth: 400
 ---
 flowchart TB
@@ -92,16 +88,12 @@ config:
   look: handDrawn
   theme: default
   themeVariables:
-    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif'
+    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", cursive'
     lineColor: '#94A3B8'
     edgeLabelBackground: '#475569'
   themeCSS: |
     .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
-    .edgeLabel text, .edgeLabel tspan { fill: #FFFFFF !important; }
-    .cluster-label text, .cluster-label tspan { fill: #F1F5F9 !important; }
-  htmlLabels: false
   flowchart:
-    htmlLabels: false
     wrappingWidth: 400
 ---
 flowchart TB
