@@ -51,7 +51,7 @@ flowchart TB
             wp --> wPvc
             sec -.-> wp
             wp -.->|"DNS lookup"| mSvc
-            wp -->|"mysql-0.mysql-svc:3306&nbsp;&nbsp;"| db
+            wp -->|"mysql-0.mysql-svc:3306"| db
             sec -.-> db
             db --> mPvc
         end
@@ -79,6 +79,8 @@ flowchart TB
     style blog fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
     style logging fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
 ```
+
+> 入口以本機為例（NodePort `30080`）；GKE 改由 Ingress 指向同一個 nginx-svc，其餘流量路徑相同。
 
 ### 部署架構（節點擺放）
 
@@ -117,7 +119,7 @@ flowchart TB
             f1["📦 fluentd<br/>(DS)"]
             c1["📄 /var/log/containers"]
             log1["📁 hostPath<br/>/var/log/nginx-blog"]
-            db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>nodeAffinity → worker-1"]
+            db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>local-path PV 綁定 worker-1"]
             pv1["💽 PV mysql-data<br/>本機目錄 (local-path)"]
             n1 -->|"stdout"| c1
             c1 -->|"讀取"| f1
@@ -147,6 +149,7 @@ flowchart TB
 ```
 
 > 此圖只呈現 Pod 擺放位置，Service 之間的流量請見上方「邏輯架構」圖。
+> 節點配置為設計目標（1 control-plane + 2 worker）；本機 kubeadm 單節點時所有 Pod 都在同一節點，GKE Autopilot 則由平台管理節點。
 > Deploy = Deployment、STS = StatefulSet、DS = DaemonSet。
 
 ## 架構定案
