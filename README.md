@@ -162,12 +162,12 @@ flowchart TB
 | 面向 | 決定 | 本機（`local`） | GKE（`gke`） |
 |---|---|---|---|
 | 節點 | 設計以 1 control-plane + 2 worker 為準 | kubeadm 單節點 | Autopilot（regional） |
-| 對外入口 | 入口層位於 Nginx 前方 | NodePort `30080` | Ingress + 靜態 IP + ManagedCertificate |
+| 對外入口 | 入口層位於 Nginx 前方；base 的 nginx-svc 為 ClusterIP | patch 成 NodePort `30080` | Ingress + 靜態 IP + ManagedCertificate |
 | 反向代理 | Nginx Deployment → WordPress（Apache） | ✅ | ✅ |
 | 應用 | WordPress Deployment，多副本 | ✅ | ✅ |
 | wp-content | NFS，`ReadWriteMany` | nfs-kernel-server + csi-driver-nfs（`nfs-csi`） | Filestore（`standard-rwx`） |
 | 資料庫 | MySQL StatefulSet，`replicas: 1`，headless Service | `local-path` | `standard-rwo` |
-| 帳密 | Secret 分 root / wordpress 兩組 | secretGenerator | secretGenerator |
+| 帳密 | Secret 分 root / wordpress 兩組；`.env` 不進 git，只 commit `.example` | secretGenerator | secretGenerator |
 | Log | stdout → `/var/log/containers` → Fluentd DS → `/var/log/nginx-blog` | ✅ | 需建立 **WorkloadAllowlist**（見下方） |
 | 異常偵測 / 資源 | probes + requests / limits | ✅ | ✅（Autopilot 依 requests 計費） |
 | 網路隔離 | NetworkPolicy | 不套用（flannel 不支援） | 套用 |
@@ -249,7 +249,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
 - **固定映像版本**：使用明確的 tag（如 `wordpress:6.x-apache`、`mysql:8.0`），不使用 `latest`，確保部署可重現。
 - **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並使用一致的 labels（`app`、`component`、`tier`）方便查詢與篩選。
-- **Kustomize 管理環境**：每個元件一個資料夾，分為 `_base` 與 `local` / `gke` overlay；環境差異只寫在 overlay 的 patch 中，不維護兩份 manifests（同 k8s-tutorial 的 gke-project）。
+- **Kustomize 管理環境**：每個元件一個資料夾，分為 `_base` 與 `local` / `gke` overlay；`_base` 只放共通設定，環境差異只寫在 overlay 的 patch 中，不維護兩份 manifests（同 k8s-tutorial 的 gke-project，詳見「目錄結構」）。
 - **滾動更新**：Deployment 使用 RollingUpdate 策略，搭配 readinessProbe 達到不中斷更新，出問題時可 `kubectl rollout undo` 回滾。
 - **資料備份**：規劃 MySQL 定期備份（例如 CronJob 執行 `mysqldump`），PVC 不等於備份。
 
@@ -266,40 +266,33 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - 需安裝 **metrics-server** 才能使用 HPA。
 - 未來 log 量變大或需要集中查詢時，可在 Fluentd 設定加入輸出目標（如 Loki、Elasticsearch），同時保留節點上的 log。
 
-## 目錄結構（規劃）
+## 目錄結構
 
 ```
 .
 ├── README.md
+├── .gitignore                         # 排除 shared-config 的 .env.*（保留 *.example）
 └── manifests/
-    ├── namespaces/                 # blog、logging
+    ├── namespaces/                    # blog、logging
     ├── shared-config/
-    │   ├── local/                  # secretGenerator：root / wordpress 帳密（.env）
-    │   └── gke/                    # 同上，不同密碼；NetworkPolicy
-    ├── mysql/
-    │   ├── _base/                  # StatefulSet + headless Service
-    │   ├── local/
-    │   └── gke/                    # patch：StorageClass → standard-rwo
-    ├── wordpress/
-    │   ├── _base/                  # Deployment + ClusterIP Service + wp-content PVC
-    │   ├── local/                  # StorageClass → nfs-csi
-    │   └── gke/                    # StorageClass → standard-rwx
-    ├── nginx/
-    │   ├── _base/                  # Deployment + NodePort Service + nginx.conf（configMapGenerator）
-    │   ├── local/
-    │   └── gke/                    # Ingress + ManagedCertificate
-    ├── fluentd/
-    │   ├── _base/                  # DaemonSet + fluent.conf（configMapGenerator）
-    │   ├── local/
-    │   └── gke/                    # WorkloadAllowlist
-    ├── storage/
-    │   └── local/                  # NFS StorageClass（nfs-csi）
-    └── envs/
-        ├── local/                  # 一次引入所有 local overlay
-        └── gke/                    # 一次引入所有 gke overlay
+    │   ├── local/                     # secretGenerator：root / wordpress 帳密（.env 不進 git，附 .example）
+    │   └── gke/                       # 同上 + NetworkPolicy
+    ├── mysql/      _base / local / gke    # StatefulSet + headless Service；overlay 指定 StorageClass
+    ├── wordpress/  _base / local / gke    # Deployment + ClusterIP Service + wp-content PVC；overlay 指定 StorageClass
+    ├── nginx/      _base / local / gke    # base 為 ClusterIP；local → NodePort 30080、gke → Ingress + ManagedCertificate
+    ├── fluentd/    _base / local / gke    # DaemonSet + fluent.conf；gke 加 WorkloadAllowlist
+    ├── storage/local/                 # nfs-csi StorageClass
+    └── envs/local、envs/gke           # 一次引入該環境所有 overlay
 ```
 
-預估約 35～40 個檔案，與 gke-project（33 個）相近，其中約一半是只有幾行的 `kustomization.yaml`。
+命名沿用 k8s-tutorial 的 gke-project：檔名為「元件-資源縮寫」（如 `mysql-ss.yaml`、`nginx-svc.yaml`），patch 以動詞命名（如 `use-nodeport.yaml`），帳密檔為 `.env.<名稱>-creds.<環境>`。詳細檔案以程式碼為準。
+
+**規則**
+
+- **`_base` 只放兩個環境都一樣的設定**：Service 一律 ClusterIP、PVC 不指定 StorageClass；入口類型與 StorageClass 等平台差異一律寫在 overlay 的 patch。
+- **保留沒有 patch 的 overlay**（如 `fluentd/local`）：每個元件都有 `local` / `gke`，結構一致，之後要加 patch 時位置已經在。
+- **帳密不進 git**：`.env.*` 由 `.gitignore` 排除，只 commit 對應的 `.example` 範本；clone 後複製 `.example` 並填入密碼。
+- **GKE 入口**：Ingress 直接指向 ClusterIP 的 nginx-svc（Autopilot 為 VPC-native，預設以 NEG 連到 Pod），不需要 NodePort。
 
 ## 預計部署方式（本機）
 
@@ -312,6 +305,12 @@ sudo apt install -y nfs-kernel-server nfs-common
 # 2. 以 Helm 安裝 csi-driver-nfs
 helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
 helm install csi-driver-nfs csi-driver-nfs/csi-driver-nfs -n kube-system
+
+# 3. 安裝 local-path-provisioner（MySQL 使用；版本同 k8s-tutorial）
+kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.30/deploy/local-path-storage.yaml
+
+# 4. 由範本建立帳密檔並填入密碼（.env 不進 git）
+for f in manifests/shared-config/local/.env.*.example; do cp "$f" "${f%.example}"; done
 ```
 
 部署與確認：
