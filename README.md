@@ -42,7 +42,7 @@ flowchart TB
             wp["📦 wordpress (apache)<br/>Deployment"]
             wPvc["💾 PVC wp-content<br/>RWX · nfs-csi"]
             sec["🔐 Secrets<br/>root / wordpress 帳密"]
-            mSvc["🔀 mysql-svc<br/>headless<br/>3306"]
+            mSvc["🔀 mysql-svc<br/>headless（只做 DNS）<br/>3306"]
             db["🗂️ mysql<br/>StatefulSet"]
             mPvc["💾 PVC<br/>mysql-data"]
             nSvc --> nginx
@@ -50,8 +50,7 @@ flowchart TB
             nginx -->|"proxy_pass"| wSvc --> wp
             wp --> wPvc
             sec -.-> wp
-            wp -.->|"DNS lookup"| mSvc
-            wp -->|"mysql-0.mysql-svc:3306"| db
+            wp -->|"mysql-0.mysql-svc:3306"| mSvc --> db
             sec -.-> db
             db --> mPvc
         end
