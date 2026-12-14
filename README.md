@@ -1,6 +1,8 @@
 # K8s Blog Platform
 
-> 目前狀態：**規劃階段**（僅完成設計文件，尚未實作 manifests）
+> 目前狀態：**規劃階段，架構已定案**（尚未實作 manifests）
+>
+> 分兩階段進行：先在**本機 K8s**（kubeadm）實現，下一階段部署到 **GKE Autopilot**。做法參考 k8s-tutorial 的 gke-project（Kustomize `_base` + overlay）。
 
 使用 Kubernetes 部署一套部落格服務，由以下四種容器組成：
 
@@ -156,6 +158,28 @@ flowchart TB
 > 此圖只呈現 Pod 擺放位置，Service 之間的流量請見上方「邏輯架構」圖。
 > Deploy = Deployment、STS = StatefulSet、DS = DaemonSet。
 
+## 架構定案
+
+兩個環境使用**相同的架構**，差異只在入口、儲存與少數平台設定，以 Kustomize overlay 切換。
+
+| 面向 | 決定 | 本機（`local`） | GKE（`gke`） |
+|---|---|---|---|
+| 節點 | 設計以 1 control-plane + 2 worker 為準 | kubeadm 單節點 | Autopilot（regional） |
+| 對外入口 | 入口層位於 Nginx 前方 | NodePort `30080` | Ingress + 靜態 IP + ManagedCertificate |
+| 反向代理 | Nginx Deployment → WordPress（Apache） | ✅ | ✅ |
+| 應用 | WordPress Deployment，多副本 | ✅ | ✅ |
+| wp-content | NFS，`ReadWriteMany` | nfs-kernel-server + csi-driver-nfs（`nfs-csi`） | Filestore（`standard-rwx`） |
+| 資料庫 | MySQL StatefulSet，`replicas: 1`，headless Service | `local-path` | `standard-rwo` |
+| 帳密 | Secret 分 root / wordpress 兩組 | secretGenerator | secretGenerator |
+| Log | stdout → `/var/log/containers` → Fluentd DS → `/var/log/nginx-blog` | ✅ | 需建立 **WorkloadAllowlist**（見下方） |
+| 異常偵測 / 資源 | probes + requests / limits | ✅ | ✅（Autopilot 依 requests 計費） |
+| 網路隔離 | NetworkPolicy | 不套用（flannel 不支援） | 套用 |
+
+### 實作時再決定（不影響架構）
+
+- 是否安裝 **metrics-server** 並在本機 demo HPA。
+- Nginx / WordPress 的副本數。
+
 ## 系統需求與對應實作
 
 | 需求 | 實作方式 |
@@ -163,7 +187,7 @@ flowchart TB
 | 能獨立管理帳密 | 使用 **Secret** 存放 MySQL root / WordPress DB 帳號密碼，與部署設定分離 |
 | 能偵測服務異常 | 為 Nginx、WordPress、MySQL 設定 **livenessProbe** 與 **readinessProbe** |
 | 重啟時資料庫資料仍會保留 | MySQL 使用 **PersistentVolumeClaim** 掛載資料目錄 `/var/lib/mysql` |
-| 外部使用者可以存取部落格服務 | Nginx 透過 **Service (NodePort / LoadBalancer)** 或 **Ingress** 對外開放 |
+| 外部使用者可以存取部落格服務 | 本機：Nginx 以 **NodePort** Service 對外開放；GKE：**Ingress** 指向同一個 Service |
 | 避免三種服務超量使用硬體資源 | 為 Nginx、WordPress、MySQL 設定 **resources.requests / limits**（亦可搭配 LimitRange / ResourceQuota） |
 | Nginx access log 以 node-level 方式保存 | Nginx 將 access log 輸出到 **stdout**，由 kubelet 寫入節點的 `/var/log/containers/`；Fluentd 以 **DaemonSet** 部署於每個節點，讀取後寫入節點上的 `/var/log/nginx-blog/`（**hostPath**）保存 |
 
@@ -186,7 +210,7 @@ flowchart TB
 
 - **Fluentd**：DaemonSet 確保每個節點都有一個，Nginx 不論被排到哪個節點，log 都能被收集。
 - **Nginx / WordPress**：多副本時使用 **podAntiAffinity**，盡量分散到不同節點，避免單一節點故障導致服務中斷。
-- **MySQL**：若使用 local / hostPath 類型的 PV，需以 **nodeAffinity** 固定在存放資料的節點；若使用網路儲存（NFS、雲端磁碟）則不受此限。
+- **MySQL**：本機的 `local-path` PV 本身帶有節點的 nodeAffinity，K8s 會自動把 mysql-0 排到資料所在的節點，manifest 不需另外設定；GKE 的 Persistent Disk 不綁節點，不受此限。
 - **WordPress 與 MySQL**：可視情況使用 podAffinity 讓兩者靠近以降低延遲（非必要）。
 
 ### Log 收集與保存
@@ -203,6 +227,9 @@ flowchart TB
 - Fluentd 設定放在 **ConfigMap**（`fluent.conf`），未來可用 `@type copy` 同時轉送到 **Loki**、Elasticsearch 等集中式系統，架構不需變動。
 
 > 保存在節點本機是依需求設計；實務上通常會再轉送到集中式 log 系統，列為未來擴充項目。
+
+- **Fluentd 篩選方式**：`/var/log/containers/` 的檔名格式為 `<Pod>_<namespace>_<容器>-<ID>.log`，以 `*_blog_nginx-*.log` 篩選即可，不需向 API 查詢 Pod 資訊，因此不需要額外的 RBAC。
+- **GKE Autopilot 限制**：Autopilot 預設只允許**唯讀**掛載 `/var/log`，Fluentd 讀取沒有問題；但寫入 `/var/log/nginx-blog/` 需要建立 **WorkloadAllowlist**，豁免 `autogke-no-write-mode-hostpath` 限制（叢集版本需 1.35 以上）。替代方案是改用 Standard 叢集。參考：[Autopilot security measures](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-security)、[Create allowlists for privileged workloads](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/autopilot-privileged-allowlists)。
 
 ### wp-content 共享儲存
 
@@ -225,7 +252,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
 - **固定映像版本**：使用明確的 tag（如 `wordpress:6.x-apache`、`mysql:8.0`），不使用 `latest`，確保部署可重現。
 - **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並使用一致的 labels（`app`、`component`、`tier`）方便查詢與篩選。
-- **依元件拆分 manifests**：每個元件一個檔案，修改單一元件不影響其他元件；未來可導入 **Kustomize** 或 **Helm** 管理不同環境（dev / prod）。
+- **Kustomize 管理環境**：每個元件一個資料夾，分為 `_base` 與 `local` / `gke` overlay；環境差異只寫在 overlay 的 patch 中，不維護兩份 manifests（同 k8s-tutorial 的 gke-project）。
 - **滾動更新**：Deployment 使用 RollingUpdate 策略，搭配 readinessProbe 達到不中斷更新，出問題時可 `kubectl rollout undo` 回滾。
 - **資料備份**：規劃 MySQL 定期備份（例如 CronJob 執行 `mysqldump`），PVC 不等於備份。
 
@@ -248,31 +275,60 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 .
 ├── README.md
 └── manifests/
-    ├── namespace.yaml     # 專屬 namespace
-    ├── secret.yaml        # 帳號密碼
-    ├── storageclass-nfs.yaml  # NFS StorageClass（csi-driver-nfs）
-    ├── mysql.yaml         # MySQL StatefulSet + PVC + Service
-    ├── wordpress.yaml     # WordPress Deployment + PVC + Service
-    ├── nginx.yaml         # Nginx ConfigMap + Deployment + 對外 Service
-    └── fluentd.yaml       # Fluentd DaemonSet + ConfigMap
+    ├── namespaces/                 # blog、logging
+    ├── shared-config/
+    │   ├── local/                  # secretGenerator：root / wordpress 帳密（.env）
+    │   └── gke/                    # 同上，不同密碼；NetworkPolicy
+    ├── mysql/
+    │   ├── _base/                  # StatefulSet + headless Service
+    │   ├── local/
+    │   └── gke/                    # patch：StorageClass → standard-rwo
+    ├── wordpress/
+    │   ├── _base/                  # Deployment + ClusterIP Service + wp-content PVC
+    │   ├── local/                  # StorageClass → nfs-csi
+    │   └── gke/                    # StorageClass → standard-rwx
+    ├── nginx/
+    │   ├── _base/                  # Deployment + NodePort Service + nginx.conf（configMapGenerator）
+    │   ├── local/
+    │   └── gke/                    # Ingress + ManagedCertificate
+    ├── fluentd/
+    │   ├── _base/                  # DaemonSet + fluent.conf（configMapGenerator）
+    │   ├── local/
+    │   └── gke/                    # WorkloadAllowlist
+    ├── storage/
+    │   └── local/                  # NFS StorageClass（nfs-csi）
+    └── envs/
+        ├── local/                  # 一次引入所有 local overlay
+        └── gke/                    # 一次引入所有 gke overlay
 ```
 
-## 預計部署方式
+預估約 35～40 個檔案，與 gke-project（33 個）相近，其中約一半是只有幾行的 `kustomization.yaml`。
+
+## 預計部署方式（本機）
+
+前置作業（不在 Kustomize 中）：
 
 ```bash
-# 部署所有資源
-kubectl apply -f manifests/
+# 1. 節點主機安裝並設定 NFS server（匯出 /srv/nfs/blog）
+sudo apt install -y nfs-kernel-server nfs-common
 
-# 確認狀態
-kubectl get pods,svc,pvc -n blog
-
-# 取得對外存取位址（以 NodePort 為例）
-kubectl get svc nginx -n blog
+# 2. 以 Helm 安裝 csi-driver-nfs
+helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+helm install csi-driver-nfs csi-driver-nfs/csi-driver-nfs -n kube-system
 ```
 
-瀏覽器開啟 `http://<NodeIP>:<NodePort>` 即可進入 WordPress 安裝頁面。
+部署與確認：
+
+```bash
+kubectl apply -k manifests/envs/local
+
+kubectl get pods,svc,pvc -n blog
+kubectl get pods -n logging
+```
+
+瀏覽器開啟 `http://<NodeIP>:30080` 即可進入 WordPress 安裝頁面。
 
 ```bash
 # 清除
-kubectl delete -f manifests/
+kubectl delete -k manifests/envs/local
 ```
