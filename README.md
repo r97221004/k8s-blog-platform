@@ -38,7 +38,7 @@ flowchart TB
             cfg["📝 ConfigMap<br/>nginx.conf"]
             wSvc["🔀 wordpress-svc<br/>ClusterIP<br/>80 → 80"]
             wp["📦 wordpress (apache)<br/>Deployment"]
-            wPvc["💾 PVC<br/>wp-content (RWX)"]
+            wPvc["💾 PVC wp-content<br/>RWX · nfs-csi"]
             sec["🔐 Secrets<br/>root / wordpress 帳密"]
             mSvc["🔀 mysql-svc<br/>headless<br/>3306"]
             db["🗂️ mysql<br/>StatefulSet"]
@@ -48,20 +48,20 @@ flowchart TB
             nginx -- proxy_pass --> wSvc --> wp
             wp --> wPvc
             sec -.-> wp
-            wp -. "DNS 查詢&nbsp;&nbsp;" .-> mSvc
+            wp -. "DNS lookup" .-> mSvc
             wp -- "mysql-0.mysql-svc:3306&nbsp;&nbsp;" --> db
             sec -.-> db
             db --> mPvc
         end
         ctrLog["📄 /var/log/containers（每個節點）<br/>kubelet 自動寫入，暫存"]
-        subgraph logging["logging namespace&nbsp;&nbsp;&nbsp;"]
+        subgraph logging["logging namespace"]
             fcfg["📝 ConfigMap<br/>fluent.conf"]
             fluentd["📦 fluentd<br/>DaemonSet"]
             fcfg -.-> fluentd
         end
         hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog<br/>保存位置"]
     end
-    users -. "任一節點IP:30080&nbsp;&nbsp;" .-> nSvc
+    users -. "NodeIP:30080" .-> nSvc
     nginx -- stdout --> ctrLog
     ctrLog -- 讀取 --> fluentd
     fluentd -- 寫入保存 --> hostLog
@@ -122,19 +122,22 @@ flowchart TB
             f1 -- 寫入保存 --> log1
             db --> pv1
         end
-        shared["💽 wp-content 共享儲存 (RWX)<br/>方案待定"]
+        csi["🔌 csi-driver-nfs<br/>StorageClass nfs-csi"]
     end
+    nfs["💽 NFS server（叢集外）<br/>本機：nfs-kernel-server /srv/nfs/blog<br/>GKE：Filestore"]
     api -. 排程 .-> w2
     api -. 排程 .-> w1
-    wp2 --> shared
-    wp1 --> shared
+    wp2 -- "wp-content (RWX)" --> nfs
+    wp1 -- "wp-content (RWX)" --> nfs
+    csi -. 動態建立 PV .-> nfs
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
     classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
     class api ctrl
     class n1,n2,wp1,wp2,db,f1,f2 eng
-    class c1,c2,log1,log2,pv1,shared tgt
+    class csi ctrl
+    class c1,c2,log1,log2,pv1,nfs tgt
 
     style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
     style cp fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
@@ -193,6 +196,22 @@ flowchart TB
 
 > 保存在節點本機是依需求設計；實務上通常會再轉送到集中式 log 系統，列為未來擴充項目。
 
+### wp-content 共享儲存
+
+WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、外掛、佈景主題存在檔案系統** `wp-content/`。WordPress 多副本時若各自使用自己的磁碟，檔案會不一致（例如圖片上傳到 A 副本，請求轉到 B 副本時出現 404），因此 `wp-content` 使用 NFS 共享。
+
+| | 本機 | GKE |
+|---|---|---|
+| NFS 來源 | 節點主機安裝 `nfs-kernel-server`，匯出 `/srv/nfs/blog` | **Filestore**（Google 代管的 NFS） |
+| StorageClass | `nfs-csi`（csi-driver-nfs） | `standard-rwx`（Filestore CSI driver） |
+| PVC | `ReadWriteMany` | `ReadWriteMany` |
+
+兩個環境只有 StorageClass 不同，之後以 Kustomize overlay 切換。
+
+- **本機（WSL2）**：實作前需先驗證 nfsd 能啟動；StorageClass 的 server 使用 `127.0.0.1`，避免 WSL2 重開機後 IP 變動。
+- **權限**：NFS 目錄需讓 WordPress（`www-data`，uid 33）可寫入，否則上傳會失敗。
+- **GKE 清除順序**：Filestore 依使用時間計費，demo 結束時須**先刪 PVC、再刪叢集**，並到 Console 確認沒有殘留的 Filestore instance 與磁碟。
+
 ## 維護性
 
 - **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
@@ -207,7 +226,7 @@ flowchart TB
 | 元件 | 擴展方式 | 注意事項 |
 |------|---------|---------|
 | Nginx | 水平擴展（增加 replicas），可搭配 **HPA** | 無狀態，最容易擴展 |
-| WordPress | 水平擴展，可搭配 **HPA** | `wp-content`（上傳檔案、外掛）需放在 **ReadWriteMany** 儲存（如 NFS），否則多副本間資料不一致 |
+| WordPress | 水平擴展，可搭配 **HPA** | `wp-content` 使用 **NFS（ReadWriteMany）** 共享，多副本看到同一份檔案，詳見「wp-content 共享儲存」 |
 | MySQL | 初期單一副本，先垂直擴展（調高 resources） | 需要時再考慮主從複製（讀寫分離）或改用外部託管資料庫 |
 | Fluentd | 隨節點數自動擴展（DaemonSet） | 節點增加時自動部署，不需手動調整 |
 
@@ -223,6 +242,7 @@ flowchart TB
 └── manifests/
     ├── namespace.yaml     # 專屬 namespace
     ├── secret.yaml        # 帳號密碼
+    ├── storageclass-nfs.yaml  # NFS StorageClass（csi-driver-nfs）
     ├── mysql.yaml         # MySQL StatefulSet + PVC + Service
     ├── wordpress.yaml     # WordPress Deployment + PVC + Service
     ├── nginx.yaml         # Nginx ConfigMap + Deployment + 對外 Service
