@@ -54,7 +54,7 @@ flowchart TB
             sec -.-> db
             db --> mPvc
         end
-        ctrLog["📄 /var/log/containers（每個節點）<br/>kubelet 自動寫入，暫存"]
+        ctrLog["📄 /var/log/containers（每個節點）<br/>container runtime 寫入，暫存"]
         subgraph logging["logging namespace"]
             fcfg["📝 ConfigMap<br/>fluent.conf"]
             fluentd["📦 fluentd<br/>DaemonSet"]
@@ -182,7 +182,7 @@ flowchart TB
 | 重啟時資料庫資料仍會保留 | MySQL 使用 **PersistentVolumeClaim** 掛載資料目錄 `/var/lib/mysql` |
 | 外部使用者可以存取部落格服務 | 本機：Nginx 以 **NodePort** Service 對外開放；GKE：**Ingress** 指向同一個 Service |
 | 避免三種服務超量使用硬體資源 | 為 Nginx、WordPress、MySQL 設定 **resources.requests / limits**（亦可搭配 LimitRange / ResourceQuota） |
-| Nginx access log 以 node-level 方式保存 | Nginx 將 access log 輸出到 **stdout**，由 kubelet 寫入節點的 `/var/log/containers/`；Fluentd 以 **DaemonSet** 部署於每個節點，讀取後寫入節點上的 `/var/log/nginx-blog/`（**hostPath**）保存 |
+| Nginx access log 以 node-level 方式保存 | Nginx 將 access log 輸出到 **stdout**，由 container runtime 寫入節點的 `/var/log/containers/`；Fluentd 以 **DaemonSet** 部署於每個節點，讀取後寫入節點上的 `/var/log/nginx-blog/`（**hostPath**）保存 |
 
 ## 容器擺放位置
 
@@ -211,8 +211,8 @@ flowchart TB
 採用 K8s 官方文件中的 **node logging agent** 模式：
 
 1. **Nginx 輸出到 stdout**：官方 nginx 映像預設即將 access log 導向 stdout，Nginx 不需掛載任何節點目錄。
-2. **kubelet 寫入節點**：container runtime 將容器的 stdout 存到節點的 `/var/log/containers/`。此處僅為暫存，Pod 刪除或檔案輪替後會被清除。
-3. **Fluentd 收集並保存**：Fluentd（DaemonSet）唯讀掛載 `/var/log/containers/`，只篩選 `blog` namespace 中 nginx 容器的 log，加上 Pod、節點等資訊後，寫入節點上的 `/var/log/nginx-blog/`（hostPath），按日期分檔保存。
+2. **container runtime 寫入節點**：container runtime（containerd）將容器的 stdout 存到節點的 `/var/log/pods/`，並在 `/var/log/containers/` 建立指向它的 symlink；kubelet 負責檔案輪替。此處僅為暫存，Pod 刪除或檔案輪替後會被清除。
+3. **Fluentd 收集並保存**：Fluentd（DaemonSet）**唯讀掛載整個 `/var/log`**（`/var/log/containers/` 內只是 symlink，實際檔案在 `/var/log/pods/`，只掛前者會讀不到內容），只篩選 `blog` namespace 中 nginx 容器的 log，加上 Pod、節點等資訊後，寫入節點上的 `/var/log/nginx-blog/`（hostPath），按日期分檔保存。
 
 - 每筆 log 都帶有 Pod 名稱，同一節點上有多個 Nginx Pod 也不會互相覆寫。
 - Nginx Pod 重啟、刪除或移到其他節點，已保存的 log 不受影響。
