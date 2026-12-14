@@ -29,37 +29,37 @@ config:
   flowchart:
     wrappingWidth: 400
 ---
-flowchart LR
+flowchart TB
     users["👥 Users"]
     subgraph cluster["K8s 叢集"]
         subgraph blog["blog namespace"]
             nSvc["🔀 nginx-svc<br/>NodePort<br/>30080 → 80"]
             nginx["📦 nginx<br/>Deployment"]
+            cfg["📝 ConfigMap<br/>nginx.conf"]
             wSvc["🔀 wordpress-svc<br/>ClusterIP<br/>80 → 80"]
             wp["📦 wordpress (apache)<br/>Deployment"]
+            wPvc["💾 PVC<br/>wp-content (RWX)"]
+            sec["🔐 Secrets<br/>root / wordpress 帳密"]
             mSvc["🔀 mysql-svc<br/>headless<br/>3306"]
             db["🗂️ mysql<br/>StatefulSet"]
-            cfg["📝 ConfigMap<br/>nginx.conf"]
-            sec["🔐 Secrets<br/>root / wordpress 帳密"]
-            wPvc["💾 PVC<br/>wp-content (RWX)"]
             mPvc["💾 PVC<br/>mysql-data"]
             nSvc --> nginx
+            cfg -.-> nginx
             nginx -- proxy_pass --> wSvc --> wp
+            wp --> wPvc
+            sec -.-> wp
             wp -. DNS 查詢 .-> mSvc
             wp -- "mysql-0.mysql-svc:3306" --> db
-            cfg -.-> nginx
-            sec -.-> wp
             sec -.-> db
-            wp --> wPvc
             db --> mPvc
         end
+        hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog"]
         subgraph logging["logging namespace"]
             fluentd["📦 fluentd<br/>DaemonSet"]
         end
-        hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog"]
     end
     users -. "任一節點IP:30080" .-> nSvc
-    nginx -- access log --> hostLog
+    nginx -- 寫入 log --> hostLog
     fluentd -- 讀取 --> hostLog
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
@@ -95,31 +95,31 @@ flowchart TB
         subgraph cp["🧠 control-plane"]
             api["⚙️ kube-apiserver / etcd<br/>scheduler / controller-manager"]
         end
+        subgraph w2["🖥️ worker-2"]
+            wp2["📦 wordpress<br/>(Deploy)"]
+            n2["📦 nginx<br/>(Deploy)"]
+            f2["📦 fluentd<br/>(DS)"]
+            log2["📁 hostPath<br/>/var/log/nginx-blog"]
+            n2 -- 寫入 log --> log2
+            f2 -- 讀取 --> log2
+        end
         subgraph w1["🖥️ worker-1"]
-            n1["📦 nginx<br/>(Deploy)"]
             wp1["📦 wordpress<br/>(Deploy)"]
-            db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>nodeAffinity → worker-1"]
+            n1["📦 nginx<br/>(Deploy)"]
             f1["📦 fluentd<br/>(DS)"]
             log1["📁 hostPath<br/>/var/log/nginx-blog"]
+            db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>nodeAffinity → worker-1"]
             pv1["💽 PV mysql-data<br/>本機目錄 (local-path)"]
-            n1 -- access log --> log1
+            n1 -- 寫入 log --> log1
             f1 -- 讀取 --> log1
             db --> pv1
         end
-        subgraph w2["🖥️ worker-2"]
-            n2["📦 nginx<br/>(Deploy)"]
-            wp2["📦 wordpress<br/>(Deploy)"]
-            f2["📦 fluentd<br/>(DS)"]
-            log2["📁 hostPath<br/>/var/log/nginx-blog"]
-            n2 -- access log --> log2
-            f2 -- 讀取 --> log2
-        end
         shared["💽 wp-content 共享儲存 (RWX)<br/>方案待定"]
     end
-    api -. 排程 .-> w1
     api -. 排程 .-> w2
-    wp1 --> shared
+    api -. 排程 .-> w1
     wp2 --> shared
+    wp1 --> shared
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
