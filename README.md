@@ -26,7 +26,10 @@ config:
     edgeLabelBackground: '#475569'
   themeCSS: |
     .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
+    .edgeLabel text, .edgeLabel tspan { fill: #FFFFFF !important; }
+  htmlLabels: false
   flowchart:
+    htmlLabels: false
     wrappingWidth: 400
 ---
 flowchart TB
@@ -91,7 +94,10 @@ config:
     edgeLabelBackground: '#475569'
   themeCSS: |
     .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
+    .edgeLabel text, .edgeLabel tspan { fill: #FFFFFF !important; }
+  htmlLabels: false
   flowchart:
+    htmlLabels: false
     wrappingWidth: 400
 ---
 flowchart TB
