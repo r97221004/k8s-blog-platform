@@ -64,7 +64,7 @@ flowchart TB
     end
     users -.->|"NodeIP:30080"| nSvc
     nginx -->|"stdout"| ctrLog
-    ctrLog -->|"讀取"| fluentd
+    ctrLog -->|"hostPath 唯讀掛載"| fluentd
     fluentd -->|"寫入保存"| hostLog
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
@@ -103,43 +103,47 @@ flowchart TB
             api["⚙️ kube-apiserver / etcd<br/>scheduler / controller-manager"]
         end
         subgraph w2["🖥️ worker-2"]
-            wp2["📦 wordpress<br/>(Deploy)"]
-            n2["📦 nginx<br/>(Deploy)"]
-            f2["📦 fluentd<br/>(DS)"]
+            wp2["📦 wordpress Pod<br/>(Deployment)"]
+            n2["📦 nginx Pod<br/>(Deployment)"]
+            f2["📦 fluentd Pod<br/>(DaemonSet)"]
             c2["📄 /var/log/containers"]
             log2["📁 hostPath<br/>/var/log/nginx-blog"]
             n2 -->|"stdout"| c2
-            c2 -->|"讀取"| f2
+            c2 -->|"hostPath 唯讀掛載"| f2
             f2 -->|"寫入保存"| log2
         end
         subgraph w1["🖥️ worker-1"]
-            wp1["📦 wordpress<br/>(Deploy)"]
-            n1["📦 nginx<br/>(Deploy)"]
-            f1["📦 fluentd<br/>(DS)"]
+            wp1["📦 wordpress Pod<br/>(Deployment)"]
+            n1["📦 nginx Pod<br/>(Deployment)"]
+            f1["📦 fluentd Pod<br/>(DaemonSet)"]
             c1["📄 /var/log/containers"]
             log1["📁 hostPath<br/>/var/log/nginx-blog"]
-            db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>local-path PV 綁定 worker-1"]
-            pv1["💽 PV mysql-data<br/>本機目錄 (local-path)"]
+            db["🗂️ mysql-0 Pod<br/>(StatefulSet, replicas: 1)<br/>local-path PV 綁定 worker-1"]
+            pv1["💽 PVC → PV mysql-data<br/>本機目錄 (local-path)"]
             n1 -->|"stdout"| c1
-            c1 -->|"讀取"| f1
+            c1 -->|"hostPath 唯讀掛載"| f1
             f1 -->|"寫入保存"| log1
             db --> pv1
         end
         csi["🔌 csi-driver-nfs<br/>StorageClass nfs-csi"]
+        wPvc["💾 PVC wp-content<br/>RWX（兩個副本共用）"]
+        wPv["💽 PV<br/>nfs-csi 動態建立"]
     end
     nfs["💽 NFS server（叢集外）<br/>本機：nfs-kernel-server /srv/nfs/blog<br/>GKE：Filestore"]
     api -.->|"排程"| w2
     api -.->|"排程"| w1
-    wp2 -->|"wp-content (RWX)"| nfs
-    wp1 -->|"wp-content (RWX)"| nfs
-    csi -.->|"動態建立 PV"| nfs
+    wp2 --> wPvc
+    wp1 --> wPvc
+    wPvc -->|"bound"| wPv
+    wPv -->|"NFS 掛載"| nfs
+    csi -.->|"動態建立"| wPv
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
     classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
     class api,csi ctrl
     class n1,n2,wp1,wp2,db,f1,f2 eng
-    class c1,c2,log1,log2,pv1,nfs tgt
+    class c1,c2,log1,log2,pv1,wPvc,wPv,nfs tgt
 
     style cluster fill:#1E293B,stroke:#334155,color:#F1F5F9,fillStyle:solid
     style cp fill:#000000,stroke:#94A3B8,color:#FFFFFF,fillStyle:solid
@@ -149,7 +153,7 @@ flowchart TB
 
 > 此圖只呈現 Pod 擺放位置，Service 之間的流量請見上方「邏輯架構」圖。
 > 節點配置為設計目標（1 control-plane + 2 worker）；本機 kubeadm 單節點時所有 Pod 都在同一節點，GKE Autopilot 則由平台管理節點。
-> Deploy = Deployment、STS = StatefulSet、DS = DaemonSet。
+> Nginx / WordPress 的分布為示意：以 podAntiAffinity（preferred）盡量分散到不同節點，實際位置以排程結果為準。
 
 ## 架構定案
 
