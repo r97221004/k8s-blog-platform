@@ -48,26 +48,30 @@ flowchart TB
             nginx -- proxy_pass --> wSvc --> wp
             wp --> wPvc
             sec -.-> wp
-            wp -. DNS 查詢 .-> mSvc
-            wp -- "mysql-0.mysql-svc:3306" --> db
+            wp -. "DNS 查詢&nbsp;&nbsp;" .-> mSvc
+            wp -- "mysql-0.mysql-svc:3306&nbsp;&nbsp;" --> db
             sec -.-> db
             db --> mPvc
         end
-        hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog"]
-        subgraph logging["logging namespace"]
+        ctrLog["📄 /var/log/containers（每個節點）<br/>kubelet 自動寫入，暫存"]
+        subgraph logging["logging namespace&nbsp;&nbsp;&nbsp;"]
+            fcfg["📝 ConfigMap<br/>fluent.conf"]
             fluentd["📦 fluentd<br/>DaemonSet"]
+            fcfg -.-> fluentd
         end
+        hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog<br/>保存位置"]
     end
-    users -. "任一節點IP:30080" .-> nSvc
-    nginx -- 寫入 log --> hostLog
-    fluentd -- 讀取 --> hostLog
+    users -. "任一節點IP:30080&nbsp;&nbsp;" .-> nSvc
+    nginx -- stdout --> ctrLog
+    ctrLog -- 讀取 --> fluentd
+    fluentd -- 寫入保存 --> hostLog
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
     classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
     class users,nSvc,wSvc,mSvc ctrl
     class nginx,wp,db,fluentd eng
-    class cfg,sec,wPvc,mPvc,hostLog tgt
+    class cfg,sec,wPvc,mPvc,ctrLog,fcfg,hostLog tgt
 
     style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
     style blog fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
@@ -99,19 +103,23 @@ flowchart TB
             wp2["📦 wordpress<br/>(Deploy)"]
             n2["📦 nginx<br/>(Deploy)"]
             f2["📦 fluentd<br/>(DS)"]
+            c2["📄 /var/log/containers"]
             log2["📁 hostPath<br/>/var/log/nginx-blog"]
-            n2 -- 寫入 log --> log2
-            f2 -- 讀取 --> log2
+            n2 -- stdout --> c2
+            c2 -- 讀取 --> f2
+            f2 -- 寫入保存 --> log2
         end
         subgraph w1["🖥️ worker-1"]
             wp1["📦 wordpress<br/>(Deploy)"]
             n1["📦 nginx<br/>(Deploy)"]
             f1["📦 fluentd<br/>(DS)"]
+            c1["📄 /var/log/containers"]
             log1["📁 hostPath<br/>/var/log/nginx-blog"]
             db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>nodeAffinity → worker-1"]
             pv1["💽 PV mysql-data<br/>本機目錄 (local-path)"]
-            n1 -- 寫入 log --> log1
-            f1 -- 讀取 --> log1
+            n1 -- stdout --> c1
+            c1 -- 讀取 --> f1
+            f1 -- 寫入保存 --> log1
             db --> pv1
         end
         shared["💽 wp-content 共享儲存 (RWX)<br/>方案待定"]
@@ -126,7 +134,7 @@ flowchart TB
     classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
     class api ctrl
     class n1,n2,wp1,wp2,db,f1,f2 eng
-    class log1,log2,pv1,shared tgt
+    class c1,c2,log1,log2,pv1,shared tgt
 
     style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
     style cp fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
@@ -146,7 +154,7 @@ flowchart TB
 | 重啟時資料庫資料仍會保留 | MySQL 使用 **PersistentVolumeClaim** 掛載資料目錄 `/var/lib/mysql` |
 | 外部使用者可以存取部落格服務 | Nginx 透過 **Service (NodePort / LoadBalancer)** 或 **Ingress** 對外開放 |
 | 避免三種服務超量使用硬體資源 | 為 Nginx、WordPress、MySQL 設定 **resources.requests / limits**（亦可搭配 LimitRange / ResourceQuota） |
-| Nginx access log 以 node-level 方式保存 | Nginx 將 log 寫入 **hostPath** volume，Fluentd 以 **DaemonSet** 部署於每個節點收集並保存 |
+| Nginx access log 以 node-level 方式保存 | Nginx 將 access log 輸出到 **stdout**，由 kubelet 寫入節點的 `/var/log/containers/`；Fluentd 以 **DaemonSet** 部署於每個節點，讀取後寫入節點上的 `/var/log/nginx-blog/`（**hostPath**）保存 |
 
 ## 容器擺放位置
 
@@ -170,11 +178,20 @@ flowchart TB
 - **MySQL**：若使用 local / hostPath 類型的 PV，需以 **nodeAffinity** 固定在存放資料的節點；若使用網路儲存（NFS、雲端磁碟）則不受此限。
 - **WordPress 與 MySQL**：可視情況使用 podAffinity 讓兩者靠近以降低延遲（非必要）。
 
-### Log 存放路徑
+### Log 收集與保存
 
-- Nginx 將 access log 寫到節點上的固定路徑，例如 `/var/log/nginx-blog/`。
-- 同一節點可能有多個 Nginx Pod，log 檔名需包含 Pod 名稱（或由 Fluentd 加上 Pod 資訊）避免互相覆寫。
-- 需規劃節點上 log 的輪替（logrotate 或 Fluentd 輸出設定），避免撐爆節點磁碟。
+採用 K8s 官方文件中的 **node logging agent** 模式：
+
+1. **Nginx 輸出到 stdout**：官方 nginx 映像預設即將 access log 導向 stdout，Nginx 不需掛載任何節點目錄。
+2. **kubelet 寫入節點**：container runtime 將容器的 stdout 存到節點的 `/var/log/containers/`。此處僅為暫存，Pod 刪除或檔案輪替後會被清除。
+3. **Fluentd 收集並保存**：Fluentd（DaemonSet）唯讀掛載 `/var/log/containers/`，只篩選 `blog` namespace 中 nginx 容器的 log，加上 Pod、節點等資訊後，寫入節點上的 `/var/log/nginx-blog/`（hostPath），按日期分檔保存。
+
+- 每筆 log 都帶有 Pod 名稱，同一節點上有多個 Nginx Pod 也不會互相覆寫。
+- Nginx Pod 重啟、刪除或移到其他節點，已保存的 log 不受影響。
+- 需規劃 `/var/log/nginx-blog/` 的保留期限（Fluentd 輸出設定或 logrotate），避免撐爆節點磁碟。
+- Fluentd 設定放在 **ConfigMap**（`fluent.conf`），未來可用 `@type copy` 同時轉送到 **Loki**、Elasticsearch 等集中式系統，架構不需變動。
+
+> 保存在節點本機是依需求設計；實務上通常會再轉送到集中式 log 系統，列為未來擴充項目。
 
 ## 維護性
 
@@ -196,7 +213,7 @@ flowchart TB
 
 - HPA 依賴 `resources.requests` 計算使用率，因此資源設定同時也是擴展的前提。
 - 需安裝 **metrics-server** 才能使用 HPA。
-- 未來 log 量變大時，Fluentd 可改為轉送至集中式儲存（如 Elasticsearch），節點上的 log 作為暫存。
+- 未來 log 量變大或需要集中查詢時，可在 Fluentd 設定加入輸出目標（如 Loki、Elasticsearch），同時保留節點上的 log。
 
 ## 目錄結構（規劃）
 
