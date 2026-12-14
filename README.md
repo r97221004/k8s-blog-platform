@@ -27,6 +27,7 @@ config:
   themeCSS: |
     .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
     .edgeLabel text, .edgeLabel tspan { fill: #FFFFFF !important; }
+    .cluster-label text, .cluster-label tspan { fill: #F1F5F9 !important; }
   htmlLabels: false
   flowchart:
     htmlLabels: false
@@ -95,6 +96,7 @@ config:
   themeCSS: |
     .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
     .edgeLabel text, .edgeLabel tspan { fill: #FFFFFF !important; }
+    .cluster-label text, .cluster-label tspan { fill: #F1F5F9 !important; }
   htmlLabels: false
   flowchart:
     htmlLabels: false
