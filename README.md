@@ -300,7 +300,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 每完成一步即以 `kubectl apply -k` 驗證並勾選。
 
 - [x] namespaces：`blog`、`logging`
-- [ ] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
+- [x] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
 - [ ] mysql：StatefulSet + headless Service
 - [ ] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [ ] nginx：Deployment + Service + nginx.conf

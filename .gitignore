@@ -1,0 +1,7 @@
+# OS / editor
+.DS_Store
+*.swp
+
+# 帳密：只 commit .example 範本
+manifests/shared-config/*/.env.*
+!manifests/shared-config/*/.env.*.example

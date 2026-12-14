@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: blog    # mysql 與 wordpress 都在 blog
+
+generatorOptions:
+  disableNameSuffixHash: true    # 名稱固定：mysql、wordpress 資料夾以此名稱引用
+  labels:
+    app: mysql    # 兩組帳密都屬於 MySQL
+
+secretGenerator:
+  - name: mysql-root-creds         # MySQL root 密碼，只給 mysql 使用
+    envs:
+      - .env.root-creds.local
+  - name: mysql-wordpress-creds    # wordpress 資料庫的帳密，mysql 建立帳號、wordpress 連線
+    envs:
+      - .env.wordpress-creds.local
