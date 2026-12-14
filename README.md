@@ -13,13 +13,15 @@
 
 ## 架構
 
+### 邏輯架構（流量）
+
 ```mermaid
 ---
 config:
   look: handDrawn
   theme: default
   themeVariables:
-    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", cursive'
+    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif'
     lineColor: '#94A3B8'
     edgeLabelBackground: '#475569'
   themeCSS: |
@@ -30,55 +32,110 @@ config:
 flowchart LR
     users["👥 Users"]
     subgraph cluster["K8s 叢集"]
-        subgraph cp["🧠 control-plane"]
-            api["⚙️ kube-apiserver / etcd<br/>scheduler / controller-manager"]
+        subgraph blog["blog namespace"]
+            nSvc["🔀 nginx-svc<br/>NodePort<br/>30080 → 80"]
+            nginx["📦 nginx<br/>Deployment"]
+            wSvc["🔀 wordpress-svc<br/>ClusterIP<br/>80 → 80"]
+            wp["📦 wordpress (apache)<br/>Deployment"]
+            mSvc["🔀 mysql-svc<br/>headless<br/>3306"]
+            db["🗂️ mysql<br/>StatefulSet"]
+            cfg["📝 ConfigMap<br/>nginx.conf"]
+            sec["🔐 Secrets<br/>root / wordpress 帳密"]
+            wPvc["💾 PVC<br/>wp-content (RWX)"]
+            mPvc["💾 PVC<br/>mysql-data"]
+            nSvc --> nginx
+            nginx -- proxy_pass --> wSvc --> wp
+            wp -. DNS 查詢 .-> mSvc
+            wp -- "mysql-0.mysql-svc:3306" --> db
+            cfg -.-> nginx
+            sec -.-> wp
+            sec -.-> db
+            wp --> wPvc
+            db --> mPvc
         end
-        nSvc["🔀 nginx Service<br/>NodePort"]
-        wSvc["🔀 wordpress Service<br/>ClusterIP"]
-        mSvc["🔀 mysql Service<br/>headless"]
-        cfg["📝 ConfigMaps<br/>🔐 Secrets"]
-        subgraph w1["🖥️ worker-1"]
-            n1["📦 nginx"]
-            wp1["📦 wordpress"]
-            db["🗂️ mysql-0<br/>StatefulSet"]
-            f1["📦 fluentd"]
-            log1["📁 hostPath<br/>/var/log/nginx-blog"]
-            mPvc["💾 PVC mysql-data<br/>local-path"]
+        subgraph logging["logging namespace"]
+            fluentd["📦 fluentd<br/>DaemonSet"]
         end
-        subgraph w2["🖥️ worker-2"]
-            n2["📦 nginx"]
-            wp2["📦 wordpress"]
-            f2["📦 fluentd"]
-            log2["📁 hostPath<br/>/var/log/nginx-blog"]
-        end
-        shared["💽 PVC wp-content<br/>共享儲存 RWX"]
+        hostLog["📁 hostPath（每個節點）<br/>/var/log/nginx-blog"]
     end
-    users -.-> nSvc
-    api -. 排程 .-> w1
-    api -. 排程 .-> w2
-    nSvc --> n1 & n2
-    n1 & n2 --> wSvc
-    wSvc --> wp1 & wp2
-    wp1 & wp2 --> mSvc --> db
-    db --> mPvc
-    wp1 & wp2 --> shared
-    n1 -- access log --> log1
-    f1 -- 讀取 --> log1
-    n2 -- access log --> log2
-    f2 -- 讀取 --> log2
+    users -. "任一節點IP:30080" .-> nSvc
+    nginx -- access log --> hostLog
+    fluentd -- 讀取 --> hostLog
 
     classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
     classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
     classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
-    class users,api,nSvc,wSvc,mSvc ctrl
+    class users,nSvc,wSvc,mSvc ctrl
+    class nginx,wp,db,fluentd eng
+    class cfg,sec,wPvc,mPvc,hostLog tgt
+
+    style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
+    style blog fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
+    style logging fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
+```
+
+### 部署架構（節點擺放）
+
+```mermaid
+---
+config:
+  look: handDrawn
+  theme: default
+  themeVariables:
+    fontFamily: '"Comic Sans MS", "Comic Sans", "Segoe Print", "Bradley Hand", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif'
+    lineColor: '#94A3B8'
+    edgeLabelBackground: '#475569'
+  themeCSS: |
+    .edgeLabel, .edgeLabel p, .edgeLabel span { color: #FFFFFF !important; }
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    subgraph cluster["K8s 叢集"]
+        subgraph cp["🧠 control-plane"]
+            api["⚙️ kube-apiserver / etcd<br/>scheduler / controller-manager"]
+        end
+        subgraph w1["🖥️ worker-1"]
+            n1["📦 nginx<br/>(Deploy)"]
+            wp1["📦 wordpress<br/>(Deploy)"]
+            db["🗂️ mysql-0<br/>(STS, replicas: 1)<br/>nodeAffinity → worker-1"]
+            f1["📦 fluentd<br/>(DS)"]
+            log1["📁 hostPath<br/>/var/log/nginx-blog"]
+            pv1["💽 PV mysql-data<br/>本機目錄 (local-path)"]
+            n1 -- access log --> log1
+            f1 -- 讀取 --> log1
+            db --> pv1
+        end
+        subgraph w2["🖥️ worker-2"]
+            n2["📦 nginx<br/>(Deploy)"]
+            wp2["📦 wordpress<br/>(Deploy)"]
+            f2["📦 fluentd<br/>(DS)"]
+            log2["📁 hostPath<br/>/var/log/nginx-blog"]
+            n2 -- access log --> log2
+            f2 -- 讀取 --> log2
+        end
+        shared["💽 wp-content 共享儲存 (RWX)<br/>方案待定"]
+    end
+    api -. 排程 .-> w1
+    api -. 排程 .-> w2
+    wp1 --> shared
+    wp2 --> shared
+
+    classDef ctrl fill:#0F172A,stroke:#2563EB,stroke-width:2px,color:#FFFFFF
+    classDef eng fill:#D97706,stroke:#92400E,stroke-width:3px,color:#FFFFFF
+    classDef tgt fill:#0F172A,stroke:#16A34A,stroke-width:2px,color:#FFFFFF
+    class api ctrl
     class n1,n2,wp1,wp2,db,f1,f2 eng
-    class cfg,mPvc,shared,log1,log2 tgt
+    class log1,log2,pv1,shared tgt
 
     style cluster fill:#0B1220,stroke:#334155,color:#F1F5F9,fillStyle:solid
     style cp fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
     style w1 fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
     style w2 fill:#1E293B,stroke:#334155,stroke-dasharray:5 5,color:#F1F5F9,fillStyle:solid
 ```
+
+> 此圖只呈現 Pod 擺放位置，Service 之間的流量請見上方「邏輯架構」圖。
+> Deploy = Deployment、STS = StatefulSet、DS = DaemonSet。
 
 ## 系統需求與對應實作
 
