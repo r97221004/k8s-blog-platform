@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: DaemonSet                             # 每個節點一個，收集該節點上所有 nginx Pod 的 log
+metadata:
+  name: fluentd
+  labels:
+    app: fluentd
+spec:
+  selector:
+    matchLabels:
+      app: fluentd
+  template:
+    metadata:
+      labels:
+        app: fluentd
+    spec:
+      containers:
+        - name: fluentd
+          image: fluent/fluentd:v1.20.1-debian-1.3
+          securityContext:
+            runAsUser: 0                    # 節點上的容器 log 只有 root 可讀；映像預設使用者 fluent 讀不到
+          env:
+            - name: NODE_NAME               # 寫進每筆 log 的 node 欄位
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: monitor
+              containerPort: 24220
+          volumeMounts:
+            - name: fluentd-conf
+              mountPath: /fluentd/etc       # 映像預設讀取 /fluentd/etc/fluent.conf
+            - name: varlog
+              mountPath: /var/log
+              readOnly: true                # /var/log/containers 只是 symlink，實際檔案在 /var/log/pods，所以掛整個 /var/log
+            - name: nginx-blog-log
+              mountPath: /var/log/nginx-blog  # 唯一可寫的位置：保存的 log、pos 檔、buffer
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          livenessProbe:
+            httpGet:
+              path: /api/plugins.json
+              port: monitor
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/plugins.json
+              port: monitor
+            periodSeconds: 10
+            failureThreshold: 3
+      terminationGracePeriodSeconds: 30     # 關閉前把 buffer 寫出（flush_at_shutdown）
+      volumes:
+        - name: fluentd-conf
+          configMap:
+            name: fluentd-conf              # 由 configMapGenerator 產生，名稱會加上 hash
+        - name: varlog
+          hostPath:
+            path: /var/log
+            type: Directory
+        - name: nginx-blog-log
+          hostPath:
+            path: /var/log/nginx-blog       # node-level 保存位置
+            type: DirectoryOrCreate

@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wordpress
+  labels:
+    app: wordpress
+spec:
+  replicas: 2                               # 多副本：wp-content 放在 RWX 儲存，金鑰由 wordpress-salts 共用
+  selector:
+    matchLabels:
+      app: wordpress
+  template:
+    metadata:
+      labels:
+        app: wordpress                      # wordpress-svc 以此選取
+    spec:
+      enableServiceLinks: false             # 不注入 Service 環境變數，避免 WORDPRESS_SVC_* 被 entrypoint 當成 WordPress 設定
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:   # 盡量分散到不同節點；單節點時仍可排上
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: wordpress
+      containers:
+        - name: wordpress
+          image: wordpress:7.2.0-apache     # 映像自帶 Apache
+          ports:
+            - name: http
+              containerPort: 80
+          env:
+            - name: WORDPRESS_DB_HOST       # MySQL 唯一的 Pod，透過 headless Service
+              value: mysql-0.mysql-svc:3306
+            - name: WORDPRESS_DB_NAME
+              value: wordpress
+            - name: WORDPRESS_DB_USER       # wordpress 專用帳號，不是 root
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-wordpress-creds
+                  key: username
+            - name: WORDPRESS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-wordpress-creds
+                  key: password
+          envFrom:
+            - secretRef:
+                name: wordpress-salts       # WORDPRESS_AUTH_KEY 等 8 個金鑰
+          volumeMounts:
+            - name: wp-content
+              mountPath: /var/www/html/wp-content   # 只共用上傳檔案、外掛、佈景主題；WordPress 核心留在容器內
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          startupProbe:                     # 首次啟動會複製 WordPress 檔案（含 wp-content 到 NFS），給較長時間
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:                    # 只確認 Apache 活著；不碰資料庫，MySQL 短暫中斷時不會重啟 WordPress
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:                   # 走一次 PHP + 資料庫；尚未安裝時會 302 到安裝頁，也算成功
+            httpGet:
+              path: /wp-login.php
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: wp-content
+          persistentVolumeClaim:
+            claimName: wp-content

@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 不設 namespace：由 local / gke overlay 指定
+
+resources:
+  - mysql-ss.yaml
+  - mysql-svc.yaml
+
+labels:
+  - includeTemplates: true    # 加在每個物件與其 Pod 上，但不改 selector
+    pairs:
+      app: mysql

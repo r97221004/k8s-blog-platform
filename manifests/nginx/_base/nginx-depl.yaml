@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+  labels:
+    app: nginx
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx                          # nginx-svc 以此選取；Fluentd 以容器名稱 nginx 篩選 log
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:   # 盡量分散到不同節點；單節點時仍可排上
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: nginx
+      containers:
+        - name: nginx                       # Fluentd 依 log 檔名中的容器名稱篩選，勿任意更改
+          image: nginx:1.30.9               # stable
+          ports:
+            - name: http
+              containerPort: 80
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d  # 以 default.conf 取代映像內建的預設網站
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:                   # 只檢查 nginx 本身；WordPress 異常由它自己的 probe 負責
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:                        # 先等 Service 把這個 Pod 移出 endpoints，再關閉，滾動更新時不中斷連線
+              exec:
+                command: ["sleep", "5"]
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: nginx-conf                # 由 configMapGenerator 產生，名稱會加上 hash

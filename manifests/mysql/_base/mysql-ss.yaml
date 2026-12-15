@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql                               # Pod 名稱為 mysql-0，wordpress 以 mysql-0.mysql-svc 連線
+  labels:
+    app: mysql
+spec:
+  serviceName: mysql-svc                    # headless Service
+  replicas: 1                               # 單一副本：MySQL 不能直接加副本，需另外設定複製
+  selector:
+    matchLabels:
+      app: mysql
+  template:
+    metadata:
+      labels:
+        app: mysql                          # mysql-svc 以此選取
+    spec:
+      terminationGracePeriodSeconds: 60     # 給 MySQL 足夠時間正常關閉、寫回資料
+      containers:
+        - name: mysql
+          image: mysql:8.4                  # 8.4 LTS
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD     # 映像首次初始化時設定 root 密碼
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-root-creds
+                  key: password
+            - name: MYSQL_DATABASE          # 首次初始化時建立 wordpress 資料庫
+              value: wordpress
+            - name: MYSQL_USER              # 並建立 wordpress 專用帳號，只有 wordpress 資料庫的權限
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-wordpress-creds
+                  key: username
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-wordpress-creds
+                  key: password
+          volumeMounts:
+            - name: mysql-data
+              mountPath: /var/lib/mysql     # MySQL 的資料目錄
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:                     # 首次初始化較久：最多等 5 秒 × 30 次 = 150 秒
+            exec:
+              command: ["mysqladmin", "ping", "-h", "127.0.0.1"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:                    # 行程還活著：ping 不需要帳密
+            exec:
+              command: ["mysqladmin", "ping", "-h", "127.0.0.1"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:                   # 能以 wordpress 帳號存取 wordpress 資料庫，才接受流量
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  MYSQL_PWD="$MYSQL_PASSWORD"
+                  mysql -h 127.0.0.1
+                  -u "$MYSQL_USER"
+                  -D "$MYSQL_DATABASE"
+                  -e 'SELECT 1'
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+  volumeClaimTemplates:
+    - metadata:
+        name: mysql-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # storageClassName 由 overlay 指定（local: local-path、gke: standard-rwo）
+        resources:
+          requests:
+            storage: 5Gi

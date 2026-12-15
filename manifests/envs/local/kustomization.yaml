@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 本機環境的入口：kubectl apply -k manifests/envs/local 一次部署全部
+#
+# - 不設 namespace / labels：各元件的 overlay 已自行指定，這裡只負責組合
+# - 套用順序由 Kustomize 處理（Namespace、StorageClass 等會排在前面），列出順序僅為閱讀方便
+# - 前置作業（local-path、NFS server、csi-driver-nfs、.env 檔）不在這裡，見 docs/local-prerequisites.md
+
+resources:
+  - ../../namespaces             # blog、logging
+  - ../../shared-config/local    # 帳密與 WordPress 金鑰（Secret）
+  - ../../storage/local          # nfs-csi StorageClass
+  - ../../mysql/local            # StatefulSet + headless Service（local-path）
+  - ../../wordpress/local        # Deployment + Service + wp-content PVC（nfs-csi）
+  - ../../nginx/local            # Deployment + NodePort 30080
+  - ../../fluentd/local          # DaemonSet，log 保存於節點 /var/log/nginx-blog

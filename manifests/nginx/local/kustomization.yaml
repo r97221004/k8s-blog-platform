@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: blog
+
+resources:
+  - ../_base
+
+patches:
+  - path: use-nodeport.yaml   # strategic merge patch：檔案本身帶有 kind / name，不需要 target

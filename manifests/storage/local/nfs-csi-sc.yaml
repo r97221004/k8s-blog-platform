@@ -1,0 +1,16 @@
+# 本機的 RWX 儲存：wp-content 放在節點主機的 NFS server（見 docs/local-prerequisites.md）。
+# StorageClass 是叢集層級的物件，沒有 namespace。
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: nfs-csi
+provisioner: nfs.csi.k8s.io                 # csi-driver-nfs
+parameters:
+  server: 127.0.0.1                         # 單節點：NFS server 就在本機；避免 WSL2 重開機後 IP 變動
+  share: /srv/nfs/blog                      # /etc/exports 匯出的目錄
+  subDir: ${pvc.metadata.namespace}-${pvc.metadata.name}   # 每個 PVC 一個子目錄，名稱好辨識（例如 blog-wp-content）
+  onDelete: archive                         # 刪除 PVC 時把子目錄改名為 archived-*，不直接刪掉上傳的檔案
+reclaimPolicy: Delete                       # PV 隨 PVC 刪除；資料由 onDelete: archive 保留在 NFS 上
+volumeBindingMode: Immediate                # NFS 不綁節點，建立 PVC 時就可以建立 PV
+mountOptions:
+  - nfsvers=4.1                             # 與前置作業驗證時的版本相同
