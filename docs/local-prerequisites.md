@@ -104,4 +104,4 @@ sudo exportfs -v | grep /srv/nfs/blog               # 3
 kubectl get csidrivers nfs.csi.k8s.io               # 4
 ```
 
-全部有輸出即可回到 [README](../README.md#預計部署方式本機) 進行部署。
+全部有輸出即可回到 [README](../README.md#部署方式本機) 進行部署。

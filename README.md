@@ -322,22 +322,27 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [x] nginx：Deployment + Service + nginx.conf（已完成 WordPress 安裝與上述 7 步驗證）
 - [x] fluentd：DaemonSet + fluent.conf（已驗證：刪除 nginx Pod 後 log 仍保留、Fluentd 重啟不重複）
-- [ ] envs/local：整合，一次套用整個環境
+- [x] envs/local：整合，一次套用整個環境（`kubectl diff` 與逐一套用的結果無差異）
 
-## 預計部署方式（本機）
+## 部署方式（本機）
 
 **前置作業**（不在 Kustomize 中，首次部署前完成一次）：local-path-provisioner、帳密檔、NFS server、csi-driver-nfs，步驟見 [docs/local-prerequisites.md](docs/local-prerequisites.md)。
 
 部署與確認（一次套用整個環境）：
 
 ```bash
+kubectl kustomize manifests/envs/local     # 預覽組合後的完整 YAML
+kubectl diff -k manifests/envs/local       # 與叢集現況比較，沒有輸出表示沒有差異
 kubectl apply -k manifests/envs/local
 
 kubectl get pods,svc,pvc -n blog
 kubectl get pods -n logging
 ```
 
-瀏覽器開啟 `http://<NodeIP>:30080` 即可進入 WordPress 安裝頁面。
+瀏覽器開啟 `http://<NodeIP>:30080` 即可進入 WordPress 安裝頁面（WSL2 的連線方式見下方「檢查 Nginx」）。
+
+- `envs/local` 只負責組合各元件的 `local` overlay，namespace、patch 都由各元件自己的 overlay 指定。`resources` 的順序不影響結果：Kustomize 依資源種類排序輸出（Namespace、StorageClass 等排在前面）。
+- 重複 apply 時，`secret/wordpress-salts` 與 `statefulset.apps/mysql` 固定顯示 `configured`，實際上沒有變更（`kubectl diff` 無差異、StatefulSet 的 generation 不變）。原因是 client-side apply 算出的 patch 不為空：前者是 kustomize 產生的長 base64 字串帶有換行，後者是 API server 會在 `volumeClaimTemplates` 補上預設欄位。是否真的有變更以 `kubectl diff` 為準。
 
 > 開發時也可以只套用單一元件（例如 `kubectl apply -k manifests/mysql/local`），前提是 `namespaces` 與 `shared-config/local` 已先套用。
 
@@ -345,6 +350,13 @@ kubectl get pods -n logging
 # 清除
 kubectl delete -k manifests/envs/local
 ```
+
+> ⚠️ `delete -k` 會刪除整個環境，**包含 namespace 與 PVC**：`wp-content` PVC 寫在 manifests 中會被直接刪除；`mysql-data-mysql-0` 由 StatefulSet 自動建立，但刪除 namespace 時會一併刪除。結果：
+> - **MySQL 資料消失**：local-path 的回收策略為 `Delete`，節點上的資料目錄被清除，重新部署後需重新安裝 WordPress。
+> - **wp-content 被封存**：nfs-csi 設定 `onDelete: archive`，目錄改名為 `/srv/nfs/blog/archived-blog-wp-content`，重新部署會建立新的空目錄，不會自動接回；不需要時以 `sudo rm -rf` 手動清除。
+> - **nginx access log 保留**：`/var/log/nginx-blog/` 是 hostPath，不受影響。
+>
+> 只想重新部署某個元件時，改用該元件的 overlay（例如 `kubectl delete -k manifests/nginx/local`），不會動到 namespace 與 PVC（例外：`wordpress/local` 包含 `wp-content` PVC，刪除時同樣會封存 wp-content）。
 
 ### 檢查 MySQL
 
