@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: logging    # 與 blog 分開，log 收集元件獨立管理
+
+resources:
+  - ../_base
+
+# 本機不需 patch；GKE Autopilot 需另外加上寫入 hostPath 的 WorkloadAllowlist
