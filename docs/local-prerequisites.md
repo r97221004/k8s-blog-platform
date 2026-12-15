@@ -6,8 +6,8 @@
 |---|---|---|---|---|
 | 1 | local-path-provisioner | MySQL 的 PVC（`local-path`，RWO） | — | ✅ 已安裝 |
 | 2 | 帳密檔（`.env`） | shared-config 的 secretGenerator | — | ✅ 已建立 |
-| 3 | NFS server | WordPress 的 wp-content（RWX）來源 | ✅ | ⬜ 待驗證 |
-| 4 | csi-driver-nfs | 依 StorageClass `nfs-csi` 動態建立 PV | — | ⬜ |
+| 3 | NFS server | WordPress 的 wp-content（RWX）來源 | ✅ | ✅ 已驗證（NFS 4.1 掛載讀寫成功） |
+| 4 | csi-driver-nfs | 依 StorageClass `nfs-csi` 動態建立 PV | — | ✅ 已安裝（v4.13.6） |
 
 ## 1. local-path-provisioner
 
@@ -70,14 +70,16 @@ sudo umount /mnt/nfs-verify && sudo rmdir /mnt/nfs-verify
 ```bash
 helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
 helm repo update
-helm install csi-driver-nfs csi-driver-nfs/csi-driver-nfs -n kube-system   # 建議以 --version 固定版本
+helm install csi-driver-nfs csi-driver-nfs/csi-driver-nfs -n kube-system --version 4.13.6
 
 # 確認
 kubectl get csidrivers nfs.csi.k8s.io
 kubectl get pods -n kube-system -l app.kubernetes.io/instance=csi-driver-nfs
 ```
 
-> repo 網址與 chart 名稱請以 [csi-driver-nfs 官方說明](https://github.com/kubernetes-csi/csi-driver-nfs) 為準。
+應看到 `csi-nfs-controller`（5/5）與每個節點一個 `csi-nfs-node`（3/3）皆為 Running。兩者都使用主機網路，連線來源為 `127.0.0.1`，符合 `/etc/exports` 的設定。
+
+> 剛安裝時 `csi-nfs-controller` 的 `csi-provisioner`、`csi-resizer` 可能各重啟一次（log 顯示 `/csi/csi.sock: no such file or directory`）：sidecar 比主容器先啟動，等不到 socket 而退出，重啟後即正常，不需處理。
 
 ## 完成檢查
 

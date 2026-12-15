@@ -305,7 +305,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] namespaces：`blog`、`logging`
 - [x] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
 - [x] mysql：StatefulSet + headless Service
-- [ ] 前置作業：NFS server、csi-driver-nfs（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）
+- [x] 前置作業：NFS server、csi-driver-nfs（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）
 - [ ] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [ ] nginx：Deployment + Service + nginx.conf
 - [ ] fluentd：DaemonSet + fluent.conf
