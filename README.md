@@ -247,7 +247,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 ## 維護性
 
 - **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
-- **固定映像版本**：使用明確的 tag（如 `wordpress:6.x-apache`、`mysql:8.4`），不使用 `latest`，確保部署可重現。
+- **固定映像版本**：使用明確的 tag（如 `wordpress:7.2.0-apache`、`mysql:8.4`），不使用 `latest`，確保部署可重現。
 - **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並使用一致的 labels（`app`、`component`、`tier`）方便查詢與篩選。
 - **Kustomize 管理環境**：每個元件一個資料夾，分為 `_base` 與 `local` / `gke` overlay；`_base` 只放共通設定，環境差異只寫在 overlay 的 patch 中，不維護兩份 manifests（同 k8s-tutorial 的 gke-project，詳見「目錄結構」）。
 - **滾動更新**：Deployment 使用 RollingUpdate 策略，搭配 readinessProbe 達到不中斷更新，出問題時可 `kubectl rollout undo` 回滾。
@@ -287,7 +287,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
     └── envs/local、envs/gke           # 一次引入該環境所有 overlay
 ```
 
-命名沿用 k8s-tutorial 的 gke-project：檔名為「元件-資源縮寫」（如 `mysql-ss.yaml`、`nginx-svc.yaml`），patch 以動詞命名（如 `use-nodeport.yaml`），帳密檔為 `.env.<名稱>-creds.<環境>`。詳細檔案以程式碼為準。
+命名沿用 k8s-tutorial 的 gke-project：檔名為「元件-資源縮寫」（如 `mysql-ss.yaml`、`nginx-svc.yaml`），patch 以動詞命名（如 `use-nodeport.yaml`），機密檔為 `.env.<名稱>.<環境>`（帳密用 `-creds`，WordPress 金鑰用 `-salts`）。詳細檔案以程式碼為準。
 
 **規則**
 
@@ -296,6 +296,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - **先做 `local`，驗證完再建 `gke`**：本機階段只建立 `local` overlay，以 `kubectl apply -k` 驗證通過後，進入 GKE 階段時再補上各元件的 `gke` overlay。
 - **Secret 名稱固定**：`shared-config` 設定 `disableNameSuffixHash: true`（同 k8s-tutorial），其他資料夾以固定名稱引用，因此各元件的 overlay 也能單獨 apply。代價是改密碼後不會自動重新部署 Pod，需手動 `kubectl rollout restart`；MySQL 的 root 密碼本來就只在首次初始化時使用，影響不大。
 - **帳密不進 git**：`.env.*` 由 `.gitignore` 排除，只 commit 對應的 `.example` 範本；clone 後複製 `.example` 並填入密碼。
+- **機密集中在 shared-config**：依使用者分成三個 Secret（`mysql-root-creds` 只給 MySQL、`mysql-wordpress-creds` 給 MySQL 與 WordPress、`wordpress-salts` 只給 WordPress），每個元件只引用自己需要的；即使只有單一元件使用（如 `wordpress-salts`），也放在 shared-config 集中管理。
 - **GKE 入口**：Ingress 直接指向 ClusterIP 的 nginx-svc（Autopilot 為 VPC-native，預設以 NEG 連到 Pod），不需要 NodePort。
 
 ## 實作進度（本機）
@@ -306,7 +307,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
 - [x] mysql：StatefulSet + headless Service
 - [x] 前置作業：NFS server、csi-driver-nfs（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）
-- [ ] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
+- [x] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [ ] nginx：Deployment + Service + nginx.conf
 - [ ] fluentd：DaemonSet + fluent.conf
 - [ ] envs/local：整合，一次套用整個環境
@@ -368,3 +369,23 @@ kubectl exec -n blog mysql-0 -- sh -c 'mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD
 ```
 
 > ⚠️ 刪除 PVC（`kubectl delete pvc mysql-data-mysql-0 -n blog`）或 namespace 會讓資料消失：local-path 的回收策略為 `Delete`，PV 與節點上的資料目錄會一併清除。
+
+### 檢查 WordPress
+
+`wordpress-svc` 是 ClusterIP，只在叢集內可連。WSL 本身就是節點，可直接 `curl` ClusterIP；Windows 的瀏覽器則需透過 port-forward：
+
+```bash
+# 在 WSL 內直接測試（302 → /wp-admin/install.php 表示 WordPress 已連上 MySQL、等待安裝）
+curl -I http://$(kubectl get svc wordpress-svc -n blog -o jsonpath='{.spec.clusterIP}')/
+
+# 讓 Windows 瀏覽器連線：保持這個終端機開著，再開 http://localhost:8080（WSL2 會把 localhost 轉給 Windows）
+kubectl port-forward -n blog svc/wordpress-svc 8080:80
+# k9s 也可以：在 Service 列表選 wordpress-svc 按 Shift+F 設定轉發，:pf 查看、Ctrl+D 刪除
+
+# 兩個副本共用 wp-content（擁有者應為 www-data）、金鑰已載入（應為 8）
+kubectl exec -n blog deploy/wordpress -- ls -ld /var/www/html/wp-content
+kubectl exec -n blog deploy/wordpress -- sh -c 'env | grep -c "^WORDPRESS_.*_\(KEY\|SALT\)="'
+ls -l /srv/nfs/blog/blog-wp-content          # 主機上的 NFS 目錄
+```
+
+> ⚠️ port-forward 只用來確認安裝頁，**先不要完成安裝**：WordPress 會把網站網址記成當下的位址（如 `http://localhost:8080`），之後改從 Nginx（`:30080`）進入時連結與導向會出錯。待 Nginx 完成後再從 `:30080` 安裝；若已裝過，可到後台「設定 → 一般」修改網址。

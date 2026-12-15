@@ -5,7 +5,7 @@
 | # | 項目 | 用途 | 需要 sudo | 狀態 |
 |---|---|---|---|---|
 | 1 | local-path-provisioner | MySQL 的 PVC（`local-path`，RWO） | — | ✅ 已安裝 |
-| 2 | 帳密檔（`.env`） | shared-config 的 secretGenerator | — | ✅ 已建立 |
+| 2 | 機密檔（`.env`） | shared-config 的 secretGenerator：MySQL 帳密、WordPress 金鑰 | — | ✅ 已建立 |
 | 3 | NFS server | WordPress 的 wp-content（RWX）來源 | ✅ | ✅ 已驗證（NFS 4.1 掛載讀寫成功） |
 | 4 | csi-driver-nfs | 依 StorageClass `nfs-csi` 動態建立 PV | — | ✅ 已安裝（v4.13.6） |
 
@@ -20,14 +20,28 @@ kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisione
 kubectl get storageclass local-path
 ```
 
-## 2. 帳密檔
+## 2. 機密檔
 
-由範本建立並填入密碼（`.env` 由 `.gitignore` 排除，不進 git）：
+由範本建立並填入值（`.env` 由 `.gitignore` 排除，不進 git）：
 
 ```bash
 for f in manifests/shared-config/local/.env.*.example; do cp "$f" "${f%.example}"; done
-# 編輯兩個 .env 檔，把 change-me 換成實際密碼，例如：openssl rand -hex 16
 ```
+
+| 檔案 | Secret | 內容 | 產生方式 |
+|---|---|---|---|
+| `.env.root-creds.local` | `mysql-root-creds` | MySQL root 密碼 | `openssl rand -hex 16` |
+| `.env.wordpress-creds.local` | `mysql-wordpress-creds` | WordPress 資料庫帳號（`wordpress`）與密碼 | `openssl rand -hex 16` |
+| `.env.wordpress-salts.local` | `wordpress-salts` | 8 個 WordPress 金鑰（`WORDPRESS_AUTH_KEY` 等） | 每個 `openssl rand -hex 32` |
+
+把每個 `change-me` 換成產生的值。WordPress 金鑰可一次產生：
+
+```bash
+{ for k in AUTH_KEY SECURE_AUTH_KEY LOGGED_IN_KEY NONCE_KEY AUTH_SALT SECURE_AUTH_SALT LOGGED_IN_SALT NONCE_SALT; do
+    echo "WORDPRESS_$k=$(openssl rand -hex 32)"; done; } > manifests/shared-config/local/.env.wordpress-salts.local
+```
+
+> WordPress 金鑰用來簽署登入 cookie。所有副本必須共用同一組，否則登入只在其中一個副本有效；更換金鑰會讓所有人重新登入。
 
 ## 3. NFS server
 
@@ -85,7 +99,7 @@ kubectl get pods -n kube-system -l app.kubernetes.io/instance=csi-driver-nfs
 
 ```bash
 kubectl get storageclass local-path                 # 1
-ls manifests/shared-config/local/.env.*.local       # 2
+ls manifests/shared-config/local/.env.*.local       # 2（應有 3 個）
 sudo exportfs -v | grep /srv/nfs/blog               # 3
 kubectl get csidrivers nfs.csi.k8s.io               # 4
 ```

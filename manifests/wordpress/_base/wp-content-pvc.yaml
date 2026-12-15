@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wp-content
+  labels:
+    app: wordpress
+spec:
+  accessModes: ["ReadWriteMany"]    # 所有 WordPress 副本同時讀寫
+  # storageClassName 由 overlay 指定（local: nfs-csi、gke: standard-rwx）
+  resources:
+    requests:
+      storage: 5Gi

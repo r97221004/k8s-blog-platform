@@ -1,0 +1,5 @@
+# 本機：wp-content 放在節點主機的 NFS（StorageClass nfs-csi，見 manifests/storage/local）。
+# base 的 PVC 沒有 storageClassName，所以用 add 而不是 replace。
+- op: add
+  path: /spec/storageClassName
+  value: nfs-csi
