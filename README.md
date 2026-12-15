@@ -357,3 +357,26 @@ mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"
 # 或不進 shell，直接執行一條查詢（以 sh -c 包起來，變數才會在容器內展開）
 kubectl exec -n blog mysql-0 -- sh -c 'mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SHOW GRANTS; SHOW TABLES;"'
 ```
+
+### 驗證資料保留
+
+已驗證：**刪除 Pod**、**刪除 StatefulSet 後重新套用**，資料都會保留（新的 `mysql-0` 會接回同一個 PVC `mysql-data-mysql-0`）。
+
+```bash
+# 1. 寫入測試資料
+kubectl exec -n blog mysql-0 -- sh -c 'mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "CREATE TABLE t (v INT); INSERT INTO t VALUES (1);"'
+
+# 2a. 刪除 Pod，等 StatefulSet 重建
+kubectl delete pod mysql-0 -n blog
+kubectl wait --for=condition=Ready pod/mysql-0 -n blog --timeout=180s
+
+# 2b. 或刪除整個 StatefulSet 再重新套用（PVC 預設不會被刪除）
+kubectl delete -k manifests/mysql/local
+kubectl apply -k manifests/mysql/local
+kubectl wait --for=condition=Ready pod/mysql-0 -n blog --timeout=180s
+
+# 3. 確認資料還在（看到 1 即成功），並刪除測試資料表
+kubectl exec -n blog mysql-0 -- sh -c 'mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SELECT * FROM t; DROP TABLE t;"'
+```
+
+> ⚠️ 刪除 PVC（`kubectl delete pvc mysql-data-mysql-0 -n blog`）或 namespace 會讓資料消失：local-path 的回收策略為 `Delete`，PV 與節點上的資料目錄會一併清除。
