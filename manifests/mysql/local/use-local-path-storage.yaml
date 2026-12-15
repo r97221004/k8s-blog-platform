@@ -1,0 +1,5 @@
+# 本機：MySQL 資料放在 local-path（節點本機目錄）。
+# base 的 claim template 沒有 storageClassName，所以用 add 而不是 replace。
+- op: add
+  path: /spec/volumeClaimTemplates/0/spec/storageClassName
+  value: local-path

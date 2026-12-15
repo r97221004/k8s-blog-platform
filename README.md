@@ -247,7 +247,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 ## 維護性
 
 - **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
-- **固定映像版本**：使用明確的 tag（如 `wordpress:6.x-apache`、`mysql:8.0`），不使用 `latest`，確保部署可重現。
+- **固定映像版本**：使用明確的 tag（如 `wordpress:6.x-apache`、`mysql:8.4`），不使用 `latest`，確保部署可重現。
 - **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並使用一致的 labels（`app`、`component`、`tier`）方便查詢與篩選。
 - **Kustomize 管理環境**：每個元件一個資料夾，分為 `_base` 與 `local` / `gke` overlay；`_base` 只放共通設定，環境差異只寫在 overlay 的 patch 中，不維護兩份 manifests（同 k8s-tutorial 的 gke-project，詳見「目錄結構」）。
 - **滾動更新**：Deployment 使用 RollingUpdate 策略，搭配 readinessProbe 達到不中斷更新，出問題時可 `kubectl rollout undo` 回滾。
@@ -291,6 +291,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 
 - **`_base` 只放兩個環境都一樣的設定**：Service 一律 ClusterIP、PVC 不指定 StorageClass；入口類型與 StorageClass 等平台差異一律寫在 overlay 的 patch。
 - **保留沒有 patch 的 overlay**（如 `fluentd/local`）：每個元件都有 `local` / `gke`，結構一致，之後要加 patch 時位置已經在。
+- **先做 `local`，驗證完再建 `gke`**：本機階段只建立 `local` overlay，以 `kubectl apply -k` 驗證通過後，進入 GKE 階段時再補上各元件的 `gke` overlay。
 - **Secret 名稱固定**：`shared-config` 設定 `disableNameSuffixHash: true`（同 k8s-tutorial），其他資料夾以固定名稱引用，因此各元件的 overlay 也能單獨 apply。代價是改密碼後不會自動重新部署 Pod，需手動 `kubectl rollout restart`；MySQL 的 root 密碼本來就只在首次初始化時使用，影響不大。
 - **帳密不進 git**：`.env.*` 由 `.gitignore` 排除，只 commit 對應的 `.example` 範本；clone 後複製 `.example` 並填入密碼。
 - **GKE 入口**：Ingress 直接指向 ClusterIP 的 nginx-svc（Autopilot 為 VPC-native，預設以 NEG 連到 Pod），不需要 NodePort。
@@ -301,7 +302,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 
 - [x] namespaces：`blog`、`logging`
 - [x] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
-- [ ] mysql：StatefulSet + headless Service
+- [x] mysql：StatefulSet + headless Service
 - [ ] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [ ] nginx：Deployment + Service + nginx.conf
 - [ ] fluentd：DaemonSet + fluent.conf
@@ -342,4 +343,17 @@ kubectl get pods -n logging
 ```bash
 # 清除
 kubectl delete -k manifests/envs/local
+```
+
+### 檢查 MySQL
+
+帳密已在容器的環境變數中，進入 Pod 後直接使用：
+
+```bash
+# 進入 Pod 的 shell，再登入 MySQL（wordpress 帳號；root 改用 -u root -p"$MYSQL_ROOT_PASSWORD"）
+kubectl exec -it -n blog mysql-0 -- bash
+mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"
+
+# 或不進 shell，直接執行一條查詢（以 sh -c 包起來，變數才會在容器內展開）
+kubectl exec -n blog mysql-0 -- sh -c 'mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SHOW GRANTS; SHOW TABLES;"'
 ```
