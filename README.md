@@ -232,6 +232,8 @@ flowchart TB
 
 WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、外掛、佈景主題存在檔案系統** `wp-content/`。WordPress 多副本時若各自使用自己的磁碟，檔案會不一致（例如圖片上傳到 A 副本，請求轉到 B 副本時出現 404），因此 `wp-content` 使用 NFS 共享。
 
+之所以需要 NFS：`ReadWriteOnce`（RWO）限制的是**節點**，同一節點上的 Pod 可共用，但副本分散到不同節點時，第二個節點掛不上（`Multi-Attach error`）；local-path 的資料也只存在單一節點上。跨節點共用需 `ReadWriteMany`（RWX），而 RWX 需由共享檔案系統（NFS、Filestore 等）提供。單節點環境看不出差別，但架構以多節點為前提。
+
 | | 本機 | GKE |
 |---|---|---|
 | NFS 來源 | 節點主機安裝 `nfs-kernel-server`，匯出 `/srv/nfs/blog` | **Filestore**（Google 代管的 NFS） |
@@ -308,7 +310,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] mysql：StatefulSet + headless Service
 - [x] 前置作業：NFS server、csi-driver-nfs（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）
 - [x] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
-- [ ] nginx：Deployment + Service + nginx.conf
+- [x] nginx：Deployment + Service + nginx.conf（已完成 WordPress 安裝與上述 7 步驗證）
 - [ ] fluentd：DaemonSet + fluent.conf
 - [ ] envs/local：整合，一次套用整個環境
 
@@ -429,11 +431,18 @@ WordPress 第一次使用時需完成初始設定（建立資料表、管理員�
 5. **跨副本登入**：登入後台後多重新整理幾次，不會被登出 → 兩個 WordPress 副本共用 `wordpress-salts`。
 6. **共用 wp-content**：上傳一張圖片，在媒體庫／文章中多重新整理幾次都看得到 → 兩個副本共用 NFS 上的 wp-content。
    ```bash
-   ls -R /srv/nfs/blog/blog-wp-content/uploads | head    # 主機上看得到上傳的檔案
+   find /srv/nfs/blog/blog-wp-content/uploads -type f   # 主機（NFS server）上看得到上傳的檔案
+
+   # 兩個 Pod 都看得到同樣的檔案（只有一個 Pod 處理了上傳）
+   for p in $(kubectl get pod -n blog -l app=wordpress -o name); do
+     echo "== $p"; kubectl exec -n blog $p -- find /var/www/html/wp-content/uploads -type f
+   done
    ```
+   上傳一張會出現多個檔案：原圖加上 WordPress 自動產生的縮圖（如 `-150x150`、`-300x…`），尺寸可在後台「設定 → 媒體」調整。
 7. **access log**：瀏覽的紀錄出現在 Nginx 的 JSON log 中。
    ```bash
    kubectl logs -n blog -l app=nginx --tail=5 --prefix
    ```
+   開著後台時會持續看到 `POST /wp-admin/admin-ajax.php`，那是 WordPress 的 Heartbeat（自動儲存、登入檢查），屬正常流量。此時 log 只在容器 stdout，node-level 保存待 Fluentd 完成。
 
 > 安裝後若以 WSL IP 開啟首頁，頁面中的連結與登入後的導向都會指向 `localhost:30080`，需開著 port-forward 才能繼續使用。
