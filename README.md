@@ -218,9 +218,19 @@ flowchart TB
 2. **container runtime 寫入節點**：container runtime（containerd）將容器的 stdout 存到節點的 `/var/log/pods/`，並在 `/var/log/containers/` 建立指向它的 symlink；kubelet 負責檔案輪替。此處僅為暫存，Pod 刪除或檔案輪替後會被清除。
 3. **Fluentd 收集並保存**：Fluentd（DaemonSet）**唯讀掛載整個 `/var/log`**（`/var/log/containers/` 內只是 symlink，實際檔案在 `/var/log/pods/`，只掛前者會讀不到內容），只篩選 `blog` namespace 中 nginx 容器的 log，加上 Pod、節點等資訊後，寫入節點上的 `/var/log/nginx-blog/`（hostPath），按日期分檔保存。
 
+```
+/var/log/nginx-blog/
+├── access.2026-12-15.log    # 一天一檔（UTC 日期），該節點所有 nginx Pod 寫在一起，一行一筆 JSON
+└── .fluentd/
+    ├── nginx.pos            # 每個來源檔讀到的位置：Fluentd 重啟後接著讀，不重複、不遺漏
+    └── buffer/              # 尚未寫出的暫存（每 10 秒寫出一次）
+```
+
+- **只保留 access log**：條件為 `stdout` 且內容以 `{` 開頭。stderr 是 nginx 的 error log；nginx 映像的啟動腳本（`/docker-entrypoint.sh: ...`）也會印到 stdout，以 JSON 條件排除。
+- **以 root 執行**：節點上的容器 log（`/var/log/pods/`）只有 root 可讀，Fluentd 映像預設的 `fluent` 使用者讀不到。
 - 每筆 log 都帶有 Pod 名稱，同一節點上有多個 Nginx Pod 也不會互相覆寫。
 - Nginx Pod 重啟、刪除或移到其他節點，已保存的 log 不受影響。
-- 需規劃 `/var/log/nginx-blog/` 的保留期限（Fluentd 輸出設定或 logrotate），避免撐爆節點磁碟。
+- **尚未實作**：`/var/log/nginx-blog/` 的保留期限（logrotate 或 CronJob 清理），目前檔案會持續累積，需避免撐爆節點磁碟。
 - Fluentd 設定放在 **ConfigMap**（`fluent.conf`），未來可用 `@type copy` 同時轉送到 **Loki**、Elasticsearch 等集中式系統，架構不需變動。
 
 > 保存在節點本機是依需求設計；實務上通常會再轉送到集中式 log 系統，列為未來擴充項目。
@@ -311,7 +321,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] 前置作業：NFS server、csi-driver-nfs（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）
 - [x] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [x] nginx：Deployment + Service + nginx.conf（已完成 WordPress 安裝與上述 7 步驗證）
-- [ ] fluentd：DaemonSet + fluent.conf
+- [x] fluentd：DaemonSet + fluent.conf（已驗證：刪除 nginx Pod 後 log 仍保留、Fluentd 重啟不重複）
 - [ ] envs/local：整合，一次套用整個環境
 
 ## 預計部署方式（本機）
@@ -443,6 +453,28 @@ WordPress 第一次使用時需完成初始設定（建立資料表、管理員�
    ```bash
    kubectl logs -n blog -l app=nginx --tail=5 --prefix
    ```
-   開著後台時會持續看到 `POST /wp-admin/admin-ajax.php`，那是 WordPress 的 Heartbeat（自動儲存、登入檢查），屬正常流量。此時 log 只在容器 stdout，node-level 保存待 Fluentd 完成。
+   開著後台時會持續看到 `POST /wp-admin/admin-ajax.php`，那是 WordPress 的 Heartbeat（自動儲存、登入檢查），屬正常流量。`kubectl logs` 只看得到現存 Pod 的 log；node-level 保存見下方「檢查 Fluentd」。
 
 > 安裝後若以 WSL IP 開啟首頁，頁面中的連結與登入後的導向都會指向 `localhost:30080`，需開著 port-forward 才能繼續使用。
+
+### 檢查 Fluentd
+
+```bash
+kubectl get ds,pods -n logging                     # 每個節點一個 fluentd Pod
+kubectl logs -n logging ds/fluentd | grep -E 'following tail|warn|error'   # 正在追蹤哪些 nginx log 檔
+
+# 保存的 log（權限 644，不需 sudo）；瀏覽網站後約 10 秒內出現
+ls -lh /var/log/nginx-blog/
+tail -f /var/log/nginx-blog/access.*.log
+```
+
+**驗證 node-level 保存**：刪除 nginx Pod 後，舊 Pod 的 log 仍在保存檔中（`kubectl logs` 已查不到），新 Pod 的 log 也會自動接著收集。
+
+```bash
+wc -l /var/log/nginx-blog/access.*.log             # 記下行數
+kubectl delete pod -n blog -l app=nginx            # Deployment 會自動重建
+wc -l /var/log/nginx-blog/access.*.log             # 行數不會變少
+grep -c '"pod":"<舊 Pod 名稱>"' /var/log/nginx-blog/access.*.log   # 舊 Pod 的 log 還在
+```
+
+> 原始來源在節點的 `/var/log/containers/`（symlink，檔名 `<Pod>_<namespace>_<容器>-<ID>.log`）與 `/var/log/pods/`（實際檔案，需 sudo）。每行帶有 containerd 的前綴（`<時間> stdout F <內容>`），Pod 刪除後即被清除。
