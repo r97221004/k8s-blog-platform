@@ -1,6 +1,6 @@
 # K8s Blog Platform
 
-> 目前狀態：**實作中（本機環境）**，架構已定案；進度見下方「[實作進度](#實作進度本機)」。
+> 目前狀態：**本機環境已完成**（6 項需求皆已實作並驗證），下一階段為 GKE；進度見下方「[實作進度](#實作進度本機)」。
 >
 > 分兩階段進行：先在**本機 K8s**（kubeadm）實現，下一階段部署到 **GKE Autopilot**。做法參考 k8s-tutorial 的 gke-project（Kustomize `_base` + overlay）。
 
@@ -41,7 +41,7 @@ flowchart TB
             wSvc["🔀 wordpress-svc<br/>ClusterIP<br/>80 → 80"]
             wp["📦 wordpress (apache)<br/>Deployment"]
             wPvc["💾 PVC wp-content<br/>RWX · nfs-csi"]
-            sec["🔐 Secrets<br/>root / wordpress 帳密"]
+            sec["🔐 Secrets<br/>root / wordpress 帳密<br/>WordPress 金鑰"]
             mSvc["🔀 mysql-svc<br/>headless（只做 DNS）<br/>3306"]
             db["🗂️ mysql<br/>StatefulSet"]
             mPvc["💾 PVC<br/>mysql-data"]
@@ -167,15 +167,15 @@ flowchart TB
 | 應用 | WordPress Deployment，多副本 | ✅ | ✅ |
 | wp-content | NFS，`ReadWriteMany` | nfs-kernel-server + csi-driver-nfs（`nfs-csi`） | Filestore（`standard-rwx`） |
 | 資料庫 | MySQL StatefulSet，`replicas: 1`，headless Service | `local-path` | `standard-rwo` |
-| 帳密 | Secret 分 root / wordpress 兩組；`.env` 不進 git，只 commit `.example` | secretGenerator | secretGenerator |
+| 帳密 | Secret 分三個：root 帳密、wordpress 帳密、WordPress 金鑰（salts）；`.env` 不進 git，只 commit `.example` | secretGenerator | secretGenerator |
 | Log | stdout → `/var/log/containers` → Fluentd DS → `/var/log/nginx-blog` | ✅ | 需建立 **WorkloadAllowlist**（見下方） |
 | 異常偵測 / 資源 | probes + requests / limits | ✅ | ✅（Autopilot 依 requests 計費） |
 | 網路隔離 | NetworkPolicy | 不套用（flannel 不支援） | 套用 |
 
-### 實作時再決定（不影響架構）
+### 實作時決定的事項
 
-- 是否安裝 **metrics-server** 並在本機 demo HPA。
-- Nginx / WordPress 的副本數。
+- **副本數**：Nginx、WordPress 各 2 個（MySQL 固定 1 個）。
+- **metrics-server / HPA**：本機未實作，列為擴充項目（見「可擴展性」）。
 
 ## 系統需求與對應實作
 
@@ -260,7 +260,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 
 - **設定與映像分離**：`nginx.conf`、Fluentd 設定放在 **ConfigMap**；帳密放在 **Secret**；修改設定不需重建映像。
 - **固定映像版本**：使用明確的 tag（如 `wordpress:7.2.0-apache`、`mysql:8.4`），不使用 `latest`，確保部署可重現。
-- **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並使用一致的 labels（`app`、`component`、`tier`）方便查詢與篩選。
+- **統一命名與標籤**：所有資源放在專屬 **Namespace**（如 `blog`），並以一致的 `app` label（`mysql`、`wordpress`、`nginx`、`fluentd`）標示所屬元件，方便查詢與篩選（Kustomize `labels` 統一加上）。
 - **Kustomize 管理環境**：每個元件一個資料夾，分為 `_base` 與 `local` / `gke` overlay；`_base` 只放共通設定，環境差異只寫在 overlay 的 patch 中，不維護兩份 manifests（同 k8s-tutorial 的 gke-project，詳見「目錄結構」）。
 - **滾動更新**：Deployment 使用 RollingUpdate 策略，搭配 readinessProbe 達到不中斷更新，出問題時可 `kubectl rollout undo` 回滾。
 - **資料備份**：規劃 MySQL 定期備份（例如 CronJob 執行 `mysqldump`），PVC 不等於備份。
@@ -289,7 +289,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 └── manifests/
     ├── namespaces/                    # blog、logging
     ├── shared-config/
-    │   ├── local/                     # secretGenerator：root / wordpress 帳密（.env 不進 git，附 .example）
+    │   ├── local/                     # secretGenerator：root / wordpress 帳密、WordPress 金鑰（.env 不進 git，附 .example）
     │   └── gke/                       # 同上 + NetworkPolicy
     ├── mysql/      _base / local / gke    # StatefulSet + headless Service；overlay 指定 StorageClass
     ├── wordpress/  _base / local / gke    # Deployment + ClusterIP Service + wp-content PVC；overlay 指定 StorageClass
@@ -298,6 +298,8 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
     ├── storage/local/                 # nfs-csi StorageClass
     └── envs/local、envs/gke           # 一次引入該環境所有 overlay
 ```
+
+> 目前只建立了 `_base` 與 `local`（含 `envs/local`）；所有 `gke` 相關目錄在 GKE 階段建立。
 
 命名沿用 k8s-tutorial 的 gke-project：檔名為「元件-資源縮寫」（如 `mysql-ss.yaml`、`nginx-svc.yaml`），patch 以動詞命名（如 `use-nodeport.yaml`），機密檔為 `.env.<名稱>.<環境>`（帳密用 `-creds`，WordPress 金鑰用 `-salts`）。詳細檔案以程式碼為準。
 
