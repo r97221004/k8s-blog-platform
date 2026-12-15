@@ -37,14 +37,14 @@ flowchart TB
         subgraph blog["blog namespace"]
             nSvc["🔀 nginx-svc<br/>NodePort<br/>30080 → 80"]
             nginx["📦 nginx<br/>Deployment"]
-            cfg["📝 ConfigMap<br/>nginx.conf"]
+            cfg["📝 ConfigMap nginx-conf<br/>default.conf"]
             wSvc["🔀 wordpress-svc<br/>ClusterIP<br/>80 → 80"]
             wp["📦 wordpress (apache)<br/>Deployment"]
             wPvc["💾 PVC wp-content<br/>RWX · nfs-csi"]
             sec["🔐 Secrets<br/>root / wordpress 帳密<br/>WordPress 金鑰"]
             mSvc["🔀 mysql-svc<br/>headless（只做 DNS）<br/>3306"]
             db["🗂️ mysql<br/>StatefulSet"]
-            mPvc["💾 PVC<br/>mysql-data"]
+            mPvc["💾 PVC mysql-data<br/>RWO · local-path"]
             nSvc --> nginx
             cfg -.-> nginx
             nginx -->|"proxy_pass"| wSvc --> wp
@@ -325,6 +325,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] nginx：Deployment + Service + nginx.conf（已完成 WordPress 安裝與上述 7 步驗證）
 - [x] fluentd：DaemonSet + fluent.conf（已驗證：刪除 nginx Pod 後 log 仍保留、Fluentd 重啟不重複）
 - [x] envs/local：整合，一次套用整個環境（`kubectl diff` 與逐一套用的結果無差異）
+- [x] 從零部署：`delete -k` 刪除整個環境後重新 `apply -k`，約 1.5 分鐘全部 Ready，重新安裝 WordPress 並通過 7 步驗證
 
 ## 部署方式（本機）
 
@@ -358,7 +359,19 @@ kubectl delete -k manifests/envs/local
 > - **wp-content 被封存**：nfs-csi 設定 `onDelete: archive`，目錄改名為 `/srv/nfs/blog/archived-blog-wp-content`，重新部署會建立新的空目錄，不會自動接回；不需要時以 `sudo rm -rf` 手動清除。
 > - **nginx access log 保留**：`/var/log/nginx-blog/` 是 hostPath，不受影響。
 >
+> 已驗證：刪除後 namespace、PV、StorageClass 皆清除，`/opt/local-path-provisioner/` 清空，wp-content 封存為 `archived-blog-wp-content`，`/var/log/nginx-blog/` 保留；重新 `apply -k` 後建立新的 PV 與空目錄，WordPress 回到安裝頁。
+>
 > 只想重新部署某個元件時，改用該元件的 overlay（例如 `kubectl delete -k manifests/nginx/local`），不會動到 namespace 與 PVC（例外：`wordpress/local` 包含 `wp-content` PVC，刪除時同樣會封存 wp-content）。
+
+**保留資料、只重建工作負載**：Pod 以 `claimName` 依名稱找同 namespace 的 PVC，PVC 沒有 Pod 使用時仍維持 `Bound`。只要 PVC 不刪，重新 apply 後新的 Pod 會接回原本的 PV 與資料（MySQL、wp-content 皆同）：
+
+```bash
+kubectl delete deploy wordpress nginx -n blog
+kubectl delete sts mysql -n blog
+kubectl apply -k manifests/envs/local     # 重建工作負載，PVC 沿用（顯示 unchanged）
+```
+
+> 封存的 wp-content 不會自動接回；若要還原，需在 apply 前將 `archived-blog-wp-content` 改回 `blog-wp-content`（子目錄名稱由 `<namespace>-<PVC 名稱>` 決定，此做法尚未實測）。但文章、媒體庫紀錄等存在 MySQL，只還原 wp-content 無法恢復網站，需搭配 MySQL 備份（見「維護性」）。
 
 ### 檢查 MySQL
 
