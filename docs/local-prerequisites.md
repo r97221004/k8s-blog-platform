@@ -1,0 +1,91 @@
+# 本機前置作業
+
+> 適用：本機 kubeadm 單節點（WSL2）。以下項目**不在 Kustomize 中**，需在 `kubectl apply -k` 之前完成一次。
+
+| # | 項目 | 用途 | 需要 sudo | 狀態 |
+|---|---|---|---|---|
+| 1 | local-path-provisioner | MySQL 的 PVC（`local-path`，RWO） | — | ✅ 已安裝 |
+| 2 | 帳密檔（`.env`） | shared-config 的 secretGenerator | — | ✅ 已建立 |
+| 3 | NFS server | WordPress 的 wp-content（RWX）來源 | ✅ | ⬜ 待驗證 |
+| 4 | csi-driver-nfs | 依 StorageClass `nfs-csi` 動態建立 PV | — | ⬜ |
+
+## 1. local-path-provisioner
+
+MySQL 使用（版本同 k8s-tutorial）：
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.30/deploy/local-path-storage.yaml
+
+# 確認
+kubectl get storageclass local-path
+```
+
+## 2. 帳密檔
+
+由範本建立並填入密碼（`.env` 由 `.gitignore` 排除，不進 git）：
+
+```bash
+for f in manifests/shared-config/local/.env.*.example; do cp "$f" "${f%.example}"; done
+# 編輯兩個 .env 檔，把 change-me 換成實際密碼，例如：openssl rand -hex 16
+```
+
+## 3. NFS server
+
+wp-content 需要多個 WordPress Pod 同時讀寫（RWX），本機以節點主機當 NFS server。WSL2 的 kernel 內建 `nfsd` 模組，但**需實際啟動確認**；若無法運作，wp-content 改為 WordPress 單副本 + `local-path`（RWO）。
+
+```bash
+# 3-1. 安裝並載入模組
+sudo apt-get install -y nfs-kernel-server nfs-common
+sudo modprobe nfsd
+
+# 3-2. 建立匯出目錄並設定 /etc/exports
+sudo mkdir -p /srv/nfs/blog
+echo '/srv/nfs/blog 127.0.0.1(rw,sync,no_subtree_check,no_root_squash)' | sudo tee -a /etc/exports
+sudo exportfs -ra
+sudo exportfs -v
+
+# 3-3. 啟動並設定開機自動啟動
+sudo systemctl enable --now nfs-server
+```
+
+**驗證**：在本機掛載並讀寫一次，成功即代表 WSL2 可當 NFS server。
+
+```bash
+sudo mkdir -p /mnt/nfs-verify
+sudo mount -t nfs -o nfsvers=4.1 127.0.0.1:/srv/nfs/blog /mnt/nfs-verify
+echo hello | sudo tee /mnt/nfs-verify/verify.txt
+cat /srv/nfs/blog/verify.txt        # 看到 hello 即成功
+sudo rm /mnt/nfs-verify/verify.txt
+sudo umount /mnt/nfs-verify && sudo rmdir /mnt/nfs-verify
+```
+
+**匯出選項說明**
+
+- **只允許 `127.0.0.1`**：單節點時，負責掛載的 kubelet 與 csi-driver-nfs 都在主機網路上，只開放本機連線最安全；StorageClass 的 server 也用 `127.0.0.1`，避免 WSL2 重開機後 IP 變動。
+- **`no_root_squash`**：csi-driver-nfs 以 root 在 `/srv/nfs/blog` 下替每個 PVC 建立子目錄，需要此選項。
+- **`sync`**：寫入確實落地後才回應，避免主機異常時遺失資料。
+
+## 4. csi-driver-nfs
+
+```bash
+helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+helm repo update
+helm install csi-driver-nfs csi-driver-nfs/csi-driver-nfs -n kube-system   # 建議以 --version 固定版本
+
+# 確認
+kubectl get csidrivers nfs.csi.k8s.io
+kubectl get pods -n kube-system -l app.kubernetes.io/instance=csi-driver-nfs
+```
+
+> repo 網址與 chart 名稱請以 [csi-driver-nfs 官方說明](https://github.com/kubernetes-csi/csi-driver-nfs) 為準。
+
+## 完成檢查
+
+```bash
+kubectl get storageclass local-path                 # 1
+ls manifests/shared-config/local/.env.*.local       # 2
+sudo exportfs -v | grep /srv/nfs/blog               # 3
+kubectl get csidrivers nfs.csi.k8s.io               # 4
+```
+
+全部有輸出即可回到 [README](../README.md#預計部署方式本機) 進行部署。

@@ -240,7 +240,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 
 兩個環境只有 StorageClass 不同，之後以 Kustomize overlay 切換。
 
-- **本機（WSL2）**：實作前需先驗證 nfsd 能啟動；StorageClass 的 server 使用 `127.0.0.1`，避免 WSL2 重開機後 IP 變動。
+- **本機（WSL2）**：實作前需先驗證 nfsd 能啟動（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）；StorageClass 的 server 使用 `127.0.0.1`，避免 WSL2 重開機後 IP 變動。
 - **權限**：NFS 目錄需讓 WordPress（`www-data`，uid 33）可寫入，否則上傳會失敗。
 - **GKE 清除順序**：Filestore 依使用時間計費，demo 結束時須**先刪 PVC、再刪叢集**，並到 Console 確認沒有殘留的 Filestore instance 與磁碟。
 
@@ -272,6 +272,8 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 .
 ├── README.md
 ├── .gitignore                         # 排除 shared-config 的 .env.*（保留 *.example）
+├── docs/
+│   └── local-prerequisites.md         # 本機前置作業（NFS server、csi-driver-nfs 等）
 └── manifests/
     ├── namespaces/                    # blog、logging
     ├── shared-config/
@@ -303,6 +305,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] namespaces：`blog`、`logging`
 - [x] shared-config：root / wordpress 帳密（含 `.gitignore`、`.example`）
 - [x] mysql：StatefulSet + headless Service
+- [ ] 前置作業：NFS server、csi-driver-nfs（見 [docs/local-prerequisites.md](docs/local-prerequisites.md)）
 - [ ] storage + wordpress：nfs-csi StorageClass、Deployment + Service + wp-content PVC
 - [ ] nginx：Deployment + Service + nginx.conf
 - [ ] fluentd：DaemonSet + fluent.conf
@@ -310,22 +313,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 
 ## 預計部署方式（本機）
 
-前置作業（不在 Kustomize 中）：
-
-```bash
-# 1. 節點主機安裝並設定 NFS server（匯出 /srv/nfs/blog）
-sudo apt install -y nfs-kernel-server nfs-common
-
-# 2. 以 Helm 安裝 csi-driver-nfs
-helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
-helm install csi-driver-nfs csi-driver-nfs/csi-driver-nfs -n kube-system
-
-# 3. 安裝 local-path-provisioner（MySQL 使用；版本同 k8s-tutorial）
-kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.30/deploy/local-path-storage.yaml
-
-# 4. 由範本建立帳密檔並填入密碼（.env 不進 git）
-for f in manifests/shared-config/local/.env.*.example; do cp "$f" "${f%.example}"; done
-```
+**前置作業**（不在 Kustomize 中，首次部署前完成一次）：local-path-provisioner、帳密檔、NFS server、csi-driver-nfs，步驟見 [docs/local-prerequisites.md](docs/local-prerequisites.md)。
 
 部署與確認（一次套用整個環境）：
 
