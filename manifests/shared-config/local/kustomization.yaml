@@ -6,7 +6,7 @@ namespace: blog    # mysql 與 wordpress 都在 blog
 generatorOptions:
   disableNameSuffixHash: true    # 名稱固定：mysql、wordpress 資料夾以此名稱引用
   labels:
-    app: mysql    # 兩組帳密都屬於 MySQL
+    app: mysql    # 預設：兩組帳密都屬於 MySQL（wordpress-salts 另外覆蓋）
 
 secretGenerator:
   - name: mysql-root-creds         # MySQL root 密碼，只給 mysql 使用
@@ -15,3 +15,9 @@ secretGenerator:
   - name: mysql-wordpress-creds    # wordpress 資料庫的帳密，mysql 建立帳號、wordpress 連線
     envs:
       - .env.wordpress-creds.local
+  - name: wordpress-salts          # WordPress 的 AUTH_KEY 等金鑰，所有副本共用（否則登入 cookie 無法跨副本）
+    envs:
+      - .env.wordpress-salts.local
+    options:
+      labels:
+        app: wordpress             # 只屬於 wordpress，覆蓋上方的 app: mysql
