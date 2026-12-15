@@ -389,3 +389,51 @@ ls -l /srv/nfs/blog/blog-wp-content          # 主機上的 NFS 目錄
 ```
 
 > ⚠️ port-forward 只用來確認安裝頁，**先不要完成安裝**：WordPress 會把網站網址記成當下的位址（如 `http://localhost:8080`），之後改從 Nginx（`:30080`）進入時連結與導向會出錯。待 Nginx 完成後再從 `:30080` 安裝；若已裝過，可到後台「設定 → 一般」修改網址。
+
+### 檢查 Nginx
+
+```bash
+kubectl rollout status deploy/nginx -n blog
+kubectl get svc nginx-svc -n blog             # TYPE 為 NodePort，PORT(S) 為 80:30080/TCP
+
+# 在 WSL 內走 NodePort（WSL 本身就是節點）
+curl -I http://localhost:30080/               # 302 → http://localhost:30080/wp-admin/install.php（保留 :30080）
+curl http://localhost:30080/healthz           # ok（probe 專用，不經過 WordPress）
+
+# access log 為 JSON、輸出到 stdout（/healthz 不會記錄）
+kubectl logs -n blog -l app=nginx --tail=5 --prefix
+```
+
+**從 Windows 瀏覽器連線（WSL2 NAT 模式）**
+
+NodePort 只是節點上的 iptables 規則，WSL 內沒有程式在「監聽」30080，因此 Windows 的 `localhost:30080` 不會自動轉進 WSL（VS Code 的 Ports 面板也轉不了）。有兩種方式：
+
+| 方式 | Windows 瀏覽器開 | 說明 |
+|---|---|---|
+| 直接走 NodePort | `http://<WSL IP>:30080` | WSL IP 以 `hostname -I \| awk '{print $1}'` 查詢；**WSL 重開機後 IP 會變** |
+| port-forward | `http://localhost:30080` | 在 WSL 執行 `kubectl port-forward -n blog svc/nginx-svc 30080:80` 並保持開著；網址固定 |
+
+> port-forward 的 `30080:80` 是「本機 port : Service port」，不經過 NodePort；本機 port 選 30080 是為了讓網址與 NodePort 一致。
+
+### 完成 WordPress 安裝並驗證
+
+WordPress 第一次使用時需完成初始設定（建立資料表、管理員帳號），並會把**當下網址列的網址**存成網站網址。為了讓網址固定，以 `localhost:30080` 安裝：
+
+1. **開 port-forward**（保持開著）：`kubectl port-forward -n blog svc/nginx-svc 30080:80`
+2. **以 localhost 開啟安裝頁**：Windows 瀏覽器開 `http://localhost:30080`（網址列必須是 `localhost`，不要用 WSL IP 的分頁）。
+3. **完成安裝**：選語言 → 填網站標題、管理員帳號、密碼、Email → 安裝 WordPress。
+4. **確認資料表與網站網址**（`siteurl`、`home` 應為 `http://localhost:30080`）：
+   ```bash
+   kubectl exec -n blog mysql-0 -- sh -c 'mysql -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SHOW TABLES; SELECT option_name, option_value FROM wp_options WHERE option_name IN (\"siteurl\",\"home\");"'
+   ```
+5. **跨副本登入**：登入後台後多重新整理幾次，不會被登出 → 兩個 WordPress 副本共用 `wordpress-salts`。
+6. **共用 wp-content**：上傳一張圖片，在媒體庫／文章中多重新整理幾次都看得到 → 兩個副本共用 NFS 上的 wp-content。
+   ```bash
+   ls -R /srv/nfs/blog/blog-wp-content/uploads | head    # 主機上看得到上傳的檔案
+   ```
+7. **access log**：瀏覽的紀錄出現在 Nginx 的 JSON log 中。
+   ```bash
+   kubectl logs -n blog -l app=nginx --tail=5 --prefix
+   ```
+
+> 安裝後若以 WSL IP 開啟首頁，頁面中的連結與登入後的導向都會指向 `localhost:30080`，需開著 port-forward 才能繼續使用。

@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-svc
+  labels:
+    app: nginx
+spec:
+  type: ClusterIP                   # base 一律 ClusterIP；入口由 overlay 決定（local: NodePort、gke: Ingress）
+  selector:
+    app: nginx
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
