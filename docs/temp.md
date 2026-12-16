@@ -55,3 +55,23 @@ tail -3 /var/log/nginx-blog/access.*.log
 | 外部使用者可存取 | NodePort 30080 | 瀏覽器開啟 `http://localhost:30080` |
 | 避免超量使用資源 | requests / limits | `kubectl describe pod mysql-0 -n blog` → Limits / Requests |
 | access log node-level 保存 | Fluentd DaemonSet → hostPath | `kubectl delete pod -n blog -l app=nginx` → `/var/log/nginx-blog/` 行數不減 |
+
+## 維護性
+
+| 面向 | 做法 |
+|---|---|
+| 設定與映像分離 | nginx、Fluentd 設定放 ConfigMap；帳密放 Secret |
+| 固定映像版本 | 明確 tag（如 `wordpress:7.2.0-apache`、`mysql:8.4`），不用 `latest` |
+| 統一命名與標籤 | 專屬 namespace（blog、logging），統一 `app` label |
+| Kustomize 管理環境 | `_base` + `local` / `gke` overlay，環境差異只寫在 patch |
+| 滾動更新 | RollingUpdate + readinessProbe，可 `kubectl rollout undo` 回滾 |
+| 資料備份 | 規劃以 CronJob 執行 `mysqldump`（PVC 不等於備份） |
+
+## 可擴展性
+
+| 元件 | 目前 | 擴展方式 | 注意事項 |
+|---|---|---|---|
+| Nginx | 2 副本 | 水平擴展（增加 replicas），可搭配 **HPA** | 無狀態，最容易擴展 |
+| WordPress | 2 副本 | 水平擴展，可搭配 **HPA** | `wp-content` 使用 **NFS（ReadWriteMany）** 共享，多副本看到同一份檔案 |
+| MySQL | 1 副本 | 初期單一副本，先垂直擴展（調高 resources） | 需要時再考慮主從複製（讀寫分離）或改用外部託管資料庫 |
+| Fluentd | 每節點 1 個 | 隨節點數自動擴展（DaemonSet） | 節點增加時自動部署，不需手動調整 |
