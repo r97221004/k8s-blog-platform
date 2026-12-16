@@ -25,7 +25,6 @@ kubectl apply -k manifests/envs/local
 
 ```bash
 kubectl wait --for=condition=Ready pod --all -n blog --timeout=180s
-kubectl wait --for=condition=Ready pod --all -n logging --timeout=180s
 kubectl get pods -n blog
 kubectl get pods -n logging
 ```
@@ -45,3 +44,14 @@ kubectl port-forward -n blog svc/nginx-svc 30080:80
 ```bash
 tail -3 /var/log/nginx-blog/access.*.log
 ```
+
+## 功能驗證
+
+| 需求 | 實作 | 驗證 |
+|---|---|---|
+| 能獨立管理帳密 | Secret（root 帳密、wordpress 帳密、WordPress 金鑰） | `kubectl get secret -n blog` → 3 個 Secret |
+| 能偵測服務異常 | liveness / readiness probe | `kubectl describe pod mysql-0 -n blog` → Liveness / Readiness |
+| 重啟時資料庫資料保留 | StatefulSet + PVC | `kubectl delete pod mysql-0 -n blog` → 文章仍在 |
+| 外部使用者可存取 | NodePort 30080 | 瀏覽器開啟 `http://localhost:30080` |
+| 避免超量使用資源 | requests / limits | `kubectl describe pod mysql-0 -n blog` → Limits / Requests |
+| access log node-level 保存 | Fluentd DaemonSet → hostPath | `kubectl delete pod -n blog -l app=nginx` → `/var/log/nginx-blog/` 行數不減 |
