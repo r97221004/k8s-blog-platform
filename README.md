@@ -285,7 +285,9 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 ├── README.md
 ├── .gitignore                         # 排除 shared-config 的 .env.*（保留 *.example）
 ├── docs/
-│   └── local-prerequisites.md         # 本機前置作業（NFS server、csi-driver-nfs 等）
+│   ├── local-prerequisites.md         # 本機前置作業（NFS server、csi-driver-nfs 等）
+│   ├── logic-architecture.excalidraw       # 邏輯架構圖（Excalidraw 原始檔）
+│   └── deployment-architecture.excalidraw  # 部署架構圖（Excalidraw 原始檔）
 └── manifests/
     ├── namespaces/                    # blog、logging
     ├── shared-config/
