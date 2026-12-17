@@ -285,7 +285,9 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 ├── README.md
 ├── .gitignore                         # 排除 shared-config 的 .env.*（保留 *.example）
 ├── docs/
-│   └── local-prerequisites.md         # 本機前置作業（NFS server、csi-driver-nfs 等）
+│   ├── local-prerequisites.md         # 本機前置作業（NFS server、csi-driver-nfs 等）
+│   ├── logic-architecture.excalidraw       # 邏輯架構圖（Excalidraw 原始檔）
+│   └── deployment-architecture.excalidraw  # 部署架構圖（Excalidraw 原始檔）
 └── manifests/
     ├── namespaces/                    # blog、logging
     ├── shared-config/
@@ -325,7 +327,7 @@ WordPress 的文章、使用者、設定存在 MySQL，但**上傳的媒體、�
 - [x] nginx：Deployment + Service + nginx.conf（已完成 WordPress 安裝與上述 7 步驗證）
 - [x] fluentd：DaemonSet + fluent.conf（已驗證：刪除 nginx Pod 後 log 仍保留、Fluentd 重啟不重複）
 - [x] envs/local：整合，一次套用整個環境（`kubectl diff` 與逐一套用的結果無差異）
-- [x] 從零部署：`delete -k` 刪除整個環境後重新 `apply -k`，約 1.5 分鐘全部 Ready，重新安裝 WordPress 並通過 7 步驗證
+- [x] 從零部署：`delete -k` 刪除整個環境後重新 `apply -k`，約 1.5 分鐘全部 Ready，重新安裝 WordPress 並通過 7 步驗證；可重複執行（nfs-csi 子目錄加上 PV 名稱後，封存不再衝突）
 
 ## 部署方式（本機）
 
@@ -356,10 +358,12 @@ kubectl delete -k manifests/envs/local
 
 > ⚠️ `delete -k` 會刪除整個環境，**包含 namespace 與 PVC**：`wp-content` PVC 寫在 manifests 中會被直接刪除；`mysql-data-mysql-0` 由 StatefulSet 自動建立，但刪除 namespace 時會一併刪除。結果：
 > - **MySQL 資料消失**：local-path 的回收策略為 `Delete`，節點上的資料目錄被清除，重新部署後需重新安裝 WordPress。
-> - **wp-content 被封存**：nfs-csi 設定 `onDelete: archive`，目錄改名為 `/srv/nfs/blog/archived-blog-wp-content`，重新部署會建立新的空目錄，不會自動接回；不需要時以 `sudo rm -rf` 手動清除。
+> - **wp-content 被封存**：nfs-csi 設定 `onDelete: archive`，目錄改名為 `/srv/nfs/blog/archived-blog-wp-content-<PV 名稱>`，重新部署會建立新的空目錄，不會自動接回。封存目錄每次 delete 都會累積，不需要時以 `sudo rm -rf /srv/nfs/blog/archived-*` 清除（勿刪除沒有 `archived-` 開頭的使用中目錄）。
 > - **nginx access log 保留**：`/var/log/nginx-blog/` 是 hostPath，不受影響。
 >
-> 已驗證：刪除後 namespace、PV、StorageClass 皆清除，`/opt/local-path-provisioner/` 清空，wp-content 封存為 `archived-blog-wp-content`，`/var/log/nginx-blog/` 保留；重新 `apply -k` 後建立新的 PV 與空目錄，WordPress 回到安裝頁。
+> 已驗證：刪除後 namespace、PV、StorageClass 皆清除，`/opt/local-path-provisioner/` 清空，wp-content 封存為 `archived-blog-wp-content-<PV 名稱>`，`/var/log/nginx-blog/` 保留；重新 `apply -k` 後建立新的 PV 與空目錄，WordPress 回到安裝頁。連續多次 delete / apply，每次的封存目錄名稱不同，PV 皆正常刪除。
+>
+> 為什麼子目錄要加上 PV 名稱：原本 `subDir` 只用 `<namespace>-<PVC 名稱>`（`blog-wp-content`），第二次 delete 時封存名稱與上次的 `archived-blog-wp-content` 相同，改名失敗（`file exists`），PV 卡在 `Released` 並持續重試；新的 PVC 還會沿用未被封存的舊目錄。加上 PV 名稱後每次都是新目錄，不會衝突。
 >
 > 只想重新部署某個元件時，改用該元件的 overlay（例如 `kubectl delete -k manifests/nginx/local`），不會動到 namespace 與 PVC（例外：`wordpress/local` 包含 `wp-content` PVC，刪除時同樣會封存 wp-content）。
 
@@ -371,7 +375,7 @@ kubectl delete sts mysql -n blog
 kubectl apply -k manifests/envs/local     # 重建工作負載，PVC 沿用（顯示 unchanged）
 ```
 
-> 封存的 wp-content 不會自動接回；若要還原，需在 apply 前將 `archived-blog-wp-content` 改回 `blog-wp-content`（子目錄名稱由 `<namespace>-<PVC 名稱>` 決定，此做法尚未實測）。但文章、媒體庫紀錄等存在 MySQL，只還原 wp-content 無法恢復網站，需搭配 MySQL 備份（見「維護性」）。
+> 封存的 wp-content 不會自動接回；若要還原，需在 apply 後停止 WordPress，將封存目錄的內容複製到新的 `blog-wp-content-<PV 名稱>` 目錄。但文章、媒體庫紀錄等存在 MySQL，只還原 wp-content 無法恢復網站，需搭配 MySQL 備份（見「維護性」）。
 
 ### 檢查 MySQL
 
@@ -424,7 +428,7 @@ kubectl port-forward -n blog svc/wordpress-svc 8080:80
 # 兩個副本共用 wp-content（擁有者應為 www-data）、金鑰已載入（應為 8）
 kubectl exec -n blog deploy/wordpress -- ls -ld /var/www/html/wp-content
 kubectl exec -n blog deploy/wordpress -- sh -c 'env | grep -c "^WORDPRESS_.*_\(KEY\|SALT\)="'
-ls -l /srv/nfs/blog/blog-wp-content          # 主機上的 NFS 目錄
+ls -l /srv/nfs/blog/blog-wp-content-*        # 主機上的 NFS 目錄（名稱含 PV 名稱）
 ```
 
 > ⚠️ port-forward 只用來確認安裝頁，**先不要完成安裝**：WordPress 會把網站網址記成當下的位址（如 `http://localhost:8080`），之後改從 Nginx（`:30080`）進入時連結與導向會出錯。待 Nginx 完成後再從 `:30080` 安裝；若已裝過，可到後台「設定 → 一般」修改網址。
@@ -468,7 +472,7 @@ WordPress 第一次使用時需完成初始設定（建立資料表、管理員�
 5. **跨副本登入**：登入後台後多重新整理幾次，不會被登出 → 兩個 WordPress 副本共用 `wordpress-salts`。
 6. **共用 wp-content**：上傳一張圖片，在媒體庫／文章中多重新整理幾次都看得到 → 兩個副本共用 NFS 上的 wp-content。
    ```bash
-   find /srv/nfs/blog/blog-wp-content/uploads -type f   # 主機（NFS server）上看得到上傳的檔案
+   find /srv/nfs/blog/blog-wp-content-*/uploads -type f   # 主機（NFS server）上看得到上傳的檔案
 
    # 兩個 Pod 都看得到同樣的檔案（只有一個 Pod 處理了上傳）
    for p in $(kubectl get pod -n blog -l app=wordpress -o name); do
