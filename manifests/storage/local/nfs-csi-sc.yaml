@@ -8,8 +8,10 @@ provisioner: nfs.csi.k8s.io                 # csi-driver-nfs
 parameters:
   server: 127.0.0.1                         # 單節點：NFS server 就在本機；避免 WSL2 重開機後 IP 變動
   share: /srv/nfs/blog                      # /etc/exports 匯出的目錄
-  subDir: ${pvc.metadata.namespace}-${pvc.metadata.name}   # 每個 PVC 一個子目錄，名稱好辨識（例如 blog-wp-content）
-  onDelete: archive                         # 刪除 PVC 時把子目錄改名為 archived-*，不直接刪掉上傳的檔案
+  # 每個 PV 一個子目錄（例如 blog-wp-content-pvc-xxxx）：
+  # 加上 PV 名稱，重複 delete / apply 時每次都是新目錄，封存名稱也不會互相衝突
+  subDir: ${pvc.metadata.namespace}-${pvc.metadata.name}-${pv.metadata.name}
+  onDelete: archive                         # 刪除 PVC 時把子目錄改名為 archived-*，不直接刪掉上傳的檔案（需定期清理）
 reclaimPolicy: Delete                       # PV 隨 PVC 刪除；資料由 onDelete: archive 保留在 NFS 上
 volumeBindingMode: Immediate                # NFS 不綁節點，建立 PVC 時就可以建立 PV
 mountOptions:
